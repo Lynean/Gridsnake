@@ -10,6 +10,8 @@ import {
   buildGameStateResponse,
   submitMove,
   setBroadcastFn,
+  spawnArenaPlayer,
+  removeArenaPlayer,
   type Move,
 } from "./gameEngine";
 import { logger } from "./logger";
@@ -17,6 +19,8 @@ import { logger } from "./logger";
 interface ExtendedWs extends WebSocket {
   playerId?: string;
   gameId?: string;
+  playerName?: string;
+  playerColor?: string;
   isAlive?: boolean;
 }
 
@@ -102,6 +106,8 @@ export function setupWebSocketServer(server: Server): WebSocketServer {
       const extWs = ws as ExtendedWs;
       extWs.playerId = player.id;
       extWs.gameId = player.gameId;
+      extWs.playerName = player.name;
+      extWs.playerColor = player.color ?? "#00ff41";
       extWs.isAlive = true;
 
       // Register this WS client in the game
@@ -125,6 +131,22 @@ export function setupWebSocketServer(server: Server): WebSocketServer {
     if (!game || !playerId) {
       ws.close(1011, "Internal error");
       return;
+    }
+
+    // For arena games: spawn (or respawn) this player's snake on connect
+    if (game.gameType === "arena" && game.status === "running") {
+      const existing = Array.from(game.snakes.values()).find(
+        (s) => s.playerId === playerId
+      );
+      const prevKills = existing?.kills ?? 0;
+      spawnArenaPlayer(
+        game.id,
+        playerId,
+        ws.playerName ?? "Bot",
+        ws.playerColor ?? "#00ff41",
+        prevKills
+      );
+      broadcastToGame(game);
     }
 
     // Send welcome with current game state
@@ -162,6 +184,10 @@ export function setupWebSocketServer(server: Server): WebSocketServer {
     ws.on("close", () => {
       if (game && playerId) {
         game.wsClients.delete(playerId);
+        if (game.gameType === "arena") {
+          removeArenaPlayer(game.id, playerId);
+          broadcastToGame(game);
+        }
       }
     });
 

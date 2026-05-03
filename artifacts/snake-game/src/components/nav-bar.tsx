@@ -17,7 +17,7 @@ export function NavBar() {
         <Link href="/" className="flex items-center gap-2 shrink-0">
           <Terminal className="w-4 h-4 text-primary" />
           <span className="font-bold text-sm uppercase tracking-widest text-primary">
-            Null_Sector
+            GridSnake
           </span>
         </Link>
 

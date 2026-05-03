@@ -473,6 +473,210 @@ function CollisionSection() {
   );
 }
 
+// ─── Bot Templates ────────────────────────────────────────────────────────────
+
+const BOT_FILES = [
+  {
+    name: "base_bot.py",
+    desc: "Base class — handles WS connection and dispatching",
+    code: `import asyncio, argparse, json
+import websockets
+
+class BaseBot:
+    def __init__(self, endpoint: str, token: str):
+        self.endpoint = endpoint
+        self.token = token
+        self.player_id = None
+
+    async def connect(self):
+        url = f"{self.endpoint}?token={self.token}"
+        async with websockets.connect(url) as ws:
+            self._ws = ws
+            async for raw in ws:
+                msg = json.loads(raw)
+                await self._on_message(msg)
+
+    async def _on_message(self, msg: dict):
+        t = msg.get("type")
+        if t == "connected":
+            self.player_id = msg["playerId"]
+            print(f"[connected] player={self.player_id}")
+        elif t == "tick":
+            move = self.decide(msg)
+            await self._ws.send(json.dumps({"type": "move", "move": move}))
+
+    def decide(self, tick: dict) -> str:
+        """Return 'keep', 'left', or 'right'. Override in subclasses."""
+        return "keep"
+
+    @classmethod
+    def run(cls):
+        p = argparse.ArgumentParser()
+        p.add_argument("--endpoint", required=True,
+                       help="e.g. wss://host/api/ws")
+        p.add_argument("--token", required=True,
+                       help="Player token from the join response")
+        args = p.parse_args()
+        asyncio.run(cls(args.endpoint, args.token).connect())`,
+  },
+  {
+    name: "greedy_bot.py",
+    desc: "BFS to the nearest food pellet",
+    code: `from collections import deque
+from base_bot import BaseBot
+
+DIR_DELTA = {"NORTH":(0,-1),"SOUTH":(0,1),"EAST":(1,0),"WEST":(-1,0)}
+TURN_L = {"NORTH":"WEST","WEST":"SOUTH","SOUTH":"EAST","EAST":"NORTH"}
+TURN_R = {"NORTH":"EAST","EAST":"SOUTH","SOUTH":"WEST","WEST":"NORTH"}
+
+def rel_move(cur, nxt):
+    if nxt == cur:       return "keep"
+    if nxt == TURN_L[cur]: return "left"
+    if nxt == TURN_R[cur]: return "right"
+    return None  # reverse — not allowed
+
+def bfs(head, direction, blocked, gw, gh, targets):
+    q = deque([(head["x"], head["y"], direction, None)])
+    seen = {(head["x"], head["y"])}
+    while q:
+        x, y, d, first = q.popleft()
+        if (x, y) in targets:
+            return first or "keep"
+        for nd, (dx, dy) in DIR_DELTA.items():
+            mv = rel_move(d, nd)
+            if mv is None: continue
+            nx, ny = x+dx, y+dy
+            if not (0 <= nx < gw and 0 <= ny < gh): continue
+            if (nx, ny) in seen or (nx, ny) in blocked: continue
+            seen.add((nx, ny))
+            q.append((nx, ny, nd, first or mv))
+    return "keep"
+
+class GreedyBot(BaseBot):
+    def decide(self, tick):
+        s   = tick["snake"]
+        obs = {(b["x"],b["y"]) for b in s["body"][1:]}
+        fds = {(f["x"],f["y"]) for f in tick.get("foods",[])}
+        return bfs(s["head"], s["direction"], obs,
+                   tick["gridWidth"], tick["gridHeight"], fds)
+
+if __name__ == "__main__":
+    GreedyBot.run()`,
+  },
+  {
+    name: "aggressive_bot.py",
+    desc: "BFS into enemy body segments to steal length",
+    code: `from greedy_bot import BaseBot, DIR_DELTA, bfs
+
+class AggressiveBot(BaseBot):
+    def decide(self, tick):
+        s      = tick["snake"]
+        head   = s["head"]
+        dirn   = s["direction"]
+        gw, gh = tick["gridWidth"], tick["gridHeight"]
+        own    = {(b["x"],b["y"]) for b in s["body"]}
+        gs     = tick.get("gameState", {})
+
+        # Collect all enemy body segments (skip heads — risky)
+        targets = set()
+        for other in gs.get("snakes", []):
+            if other["id"] == s["id"] or not other.get("alive"):
+                continue
+            for seg in other["body"][1:]:
+                targets.add((seg["x"], seg["y"]))
+
+        if targets:
+            obs = own - {(head["x"], head["y"])}
+            mv = bfs(head, dirn, obs, gw, gh, targets)
+            if mv:
+                return mv
+
+        # Fallback: eat food
+        obs  = {(b["x"],b["y"]) for b in s["body"][1:]}
+        fds  = {(f["x"],f["y"]) for f in tick.get("foods",[])}
+        return bfs(head, dirn, obs, gw, gh, fds)
+
+if __name__ == "__main__":
+    AggressiveBot.run()`,
+  },
+  {
+    name: "survivor_bot.py",
+    desc: "Flood-fill — picks the move with most reachable space",
+    code: `from collections import deque
+from greedy_bot import BaseBot, DIR_DELTA, TURN_L, TURN_R
+
+def flood(start, blocked, gw, gh):
+    seen, q = {start}, deque([start])
+    while q:
+        x, y = q.popleft()
+        for dx, dy in DIR_DELTA.values():
+            nx, ny = x+dx, y+dy
+            if (0 <= nx < gw and 0 <= ny < gh
+                    and (nx, ny) not in seen
+                    and (nx, ny) not in blocked):
+                seen.add((nx, ny))
+                q.append((nx, ny))
+    return len(seen)
+
+class SurvivorBot(BaseBot):
+    def decide(self, tick):
+        s      = tick["snake"]
+        head   = s["head"]
+        dirn   = s["direction"]
+        gw, gh = tick["gridWidth"], tick["gridHeight"]
+        obs    = {(b["x"],b["y"]) for b in s["body"][1:]}
+        dirs   = {"keep": dirn, "left": TURN_L[dirn], "right": TURN_R[dirn]}
+
+        best_mv, best_space = "keep", -1
+        for mv, nd in dirs.items():
+            dx, dy = DIR_DELTA[nd]
+            nx, ny = head["x"]+dx, head["y"]+dy
+            if not (0 <= nx < gw and 0 <= ny < gh): continue
+            if (nx, ny) in obs: continue
+            space = flood((nx, ny), obs, gw, gh)
+            if space > best_space:
+                best_space, best_mv = space, mv
+        return best_mv
+
+if __name__ == "__main__":
+    SurvivorBot.run()`,
+  },
+];
+
+function BotTabs() {
+  const [active, setActive] = useState(0);
+  const file = BOT_FILES[active];
+
+  return (
+    <div className="border border-primary/20 rounded overflow-hidden">
+      {/* Tab bar */}
+      <div className="flex border-b border-primary/20 bg-black/40 overflow-x-auto">
+        {BOT_FILES.map((f, i) => (
+          <button
+            key={f.name}
+            onClick={() => setActive(i)}
+            className={`px-4 py-2 text-[11px] font-mono font-bold uppercase tracking-wider whitespace-nowrap transition-colors
+              ${i === active
+                ? "text-primary border-b-2 border-primary bg-primary/10"
+                : "text-muted-foreground hover:text-foreground"
+              }`}
+          >
+            {f.name}
+          </button>
+        ))}
+      </div>
+      {/* Description */}
+      <div className="px-4 py-2 bg-black/30 text-[10px] text-muted-foreground uppercase tracking-widest border-b border-primary/10">
+        {file.desc}
+      </div>
+      {/* Code */}
+      <pre className="p-4 text-xs font-mono text-green-400 bg-black/60 overflow-x-auto leading-relaxed">
+        {file.code}
+      </pre>
+    </div>
+  );
+}
+
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function Guide() {
@@ -544,6 +748,38 @@ export default function Guide() {
           Collision Rules
         </h2>
         <CollisionSection />
+      </section>
+
+      {/* Bot Templates */}
+      <section className="space-y-6">
+        <h2 className="text-sm font-bold uppercase tracking-widest text-primary border-l-2 border-primary pl-3">
+          Bot Templates
+        </h2>
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          Four ready-to-run Python bots. Install the dependency, pick a strategy, and connect with your token.
+        </p>
+
+        {/* Install */}
+        <div className="space-y-2">
+          <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">1 — Install</p>
+          <pre className="bg-black/60 border border-primary/20 rounded p-4 text-xs font-mono text-primary overflow-x-auto">
+{`pip install websockets`}
+          </pre>
+        </div>
+
+        {/* Run */}
+        <div className="space-y-2">
+          <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">2 — Run</p>
+          <pre className="bg-black/60 border border-primary/20 rounded p-4 text-xs font-mono text-primary overflow-x-auto">
+{`# Get your token from the player page after clicking Join
+python greedy_bot.py \\
+  --endpoint wss://<your-replit-domain>/api/ws \\
+  --token <your-player-token>`}
+          </pre>
+        </div>
+
+        {/* Code tabs */}
+        <BotTabs />
       </section>
     </div>
   );

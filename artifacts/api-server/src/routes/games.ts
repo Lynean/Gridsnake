@@ -65,6 +65,9 @@ router.post("/games", async (req, res) => {
       foodCount: body.foodCount ?? 10,
     });
 
+    // Arena games start immediately — no lobby phase
+    await startGame(id);
+
     const game = activeGames.get(id)!;
     res.status(201).json({
       id: game.id,

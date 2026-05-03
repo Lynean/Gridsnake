@@ -35,10 +35,10 @@ export default function Home() {
     createGame.mutate({
       data: {
         name: newGameName,
-        gridWidth: 50,
-        gridHeight: 50,
-        tickDuration: 150,
-        foodCount: 20
+        gridWidth: 40,
+        gridHeight: 40,
+        tickDuration: 300,
+        foodCount: 15
       }
     });
   };
@@ -49,7 +49,7 @@ export default function Home() {
         <div className="flex items-center gap-3">
           <Terminal className="w-8 h-8 text-primary" />
           <div>
-            <h1 className="text-3xl font-bold uppercase tracking-widest text-primary glow-text">Null_Sector</h1>
+            <h1 className="text-3xl font-bold uppercase tracking-widest text-primary glow-text">GridSnake</h1>
             <p className="text-sm text-muted-foreground uppercase tracking-widest">Algorithmic Combat Arena</p>
           </div>
         </div>
@@ -99,7 +99,7 @@ export default function Home() {
                             Spectate
                           </Button>
                         </Link>
-                        {game.status === 'lobby' && (
+                        {(game.status === 'lobby' || game.status === 'running') && (
                           <JoinGameDialog gameId={game.id}>
                             <Button className="flex-1 bg-primary text-primary-foreground hover:bg-primary/80">
                               Join

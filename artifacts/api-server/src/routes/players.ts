@@ -30,8 +30,13 @@ router.post("/players/join", async (req, res) => {
     res.status(404).json({ error: "Game not found" });
     return;
   }
-  if (game.status !== "lobby") {
-    res.status(400).json({ error: "Game is not in lobby state" });
+  if (game.status === "finished") {
+    res.status(400).json({ error: "Game has already finished" });
+    return;
+  }
+  // Lobby games: anyone can join. Running arena games: join and spawn on WS connect.
+  if (game.status !== "lobby" && !(game.status === "running" && game.gameType === "arena")) {
+    res.status(400).json({ error: "Game is not accepting players" });
     return;
   }
 
@@ -41,7 +46,6 @@ router.post("/players/join", async (req, res) => {
     const playerIndex = game.snakes.size;
     const color = getColorForPlayer(playerIndex);
 
-    // Insert player to DB
     await db.insert(playersTable).values({
       id: playerId,
       name: playerName,
@@ -51,23 +55,27 @@ router.post("/players/join", async (req, res) => {
       kills: 0,
     });
 
-    // Add to game engine
-    const snake = await addPlayerToGame(gameId, playerId, playerName, color);
-    if (!snake) {
-      res.status(500).json({ error: "Failed to add player to game" });
-      return;
-    }
-
     const host = req.headers.host ?? "localhost";
     const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
     const wsUrl = `${proto}://${host}/api/ws?token=${token}`;
+
+    // For lobby games, pre-spawn snake now. For running arena, spawn on WS connect.
+    let snakeId = "";
+    if (game.status === "lobby") {
+      const snake = await addPlayerToGame(gameId, playerId, playerName, color);
+      if (!snake) {
+        res.status(500).json({ error: "Failed to add player to game" });
+        return;
+      }
+      snakeId = snake.id;
+    }
 
     res.json({
       player: {
         id: playerId,
         name: playerName,
         gameId,
-        snakeId: snake.id,
+        snakeId,
         connected: false,
         hasFallback: false,
       },

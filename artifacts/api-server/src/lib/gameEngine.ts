@@ -67,6 +67,7 @@ export interface ActiveGame {
   tickTimer: NodeJS.Timeout | null;
   wsClients: Map<string, unknown>;
   respawnTimers: Map<string, NodeJS.Timeout>;
+  startedAt: number | null;
 }
 
 export const activeGames = new Map<string, ActiveGame>();
@@ -490,6 +491,27 @@ function scheduleSandboxRespawn(game: ActiveGame, snake: SnakeState): void {
   game.respawnTimers.set(snake.playerId, timer);
 }
 
+function scheduleArenaRespawn(game: ActiveGame, snake: SnakeState): void {
+  const existing = game.respawnTimers.get(snake.playerId);
+  if (existing) clearTimeout(existing);
+
+  const timer = setTimeout(() => {
+    game.respawnTimers.delete(snake.playerId);
+    if (game.status !== "running") return;
+    if (!game.wsClients.has(snake.playerId)) return; // only if still connected
+
+    game.snakes.delete(snake.id);
+    const newSnake = spawnSnake(game, snake.playerId, snake.playerName, snake.color);
+    newSnake.kills = snake.kills;
+    game.snakes.set(newSnake.id, newSnake);
+
+    logger.info({ gameId: game.id, playerId: snake.playerId }, "Arena snake respawned");
+    if (broadcastGameState) broadcastGameState(game);
+  }, 5 * 60 * 1000); // 5 minutes
+
+  game.respawnTimers.set(snake.playerId, timer);
+}
+
 async function tick(game: ActiveGame) {
   if (game.status !== "running") return;
   game.currentTick++;
@@ -672,6 +694,8 @@ async function tick(game: ActiveGame) {
     s.hasShield = false;
     if (game.gameType === "sandbox") {
       scheduleSandboxRespawn(game, s);
+    } else if (game.gameType === "arena") {
+      scheduleArenaRespawn(game, s);
     }
   }
 
@@ -688,7 +712,11 @@ async function tick(game: ActiveGame) {
       } else {
         snake.alive = false;
         snake.speedBoostUntil = 0;
-        if (game.gameType === "sandbox") scheduleSandboxRespawn(game, snake);
+        if (game.gameType === "sandbox") {
+        scheduleSandboxRespawn(game, snake);
+      } else if (game.gameType === "arena") {
+        scheduleArenaRespawn(game, snake);
+      }
       }
       continue;
     }
@@ -711,10 +739,9 @@ async function tick(game: ActiveGame) {
     }
   }
 
-  // — Arena: end game when only ≤1 snake remains —
-  if (game.gameType === "arena") {
-    const aliveSnakes = Array.from(game.snakes.values()).filter((s) => s.alive);
-    if (game.snakes.size > 1 && aliveSnakes.length <= 1) {
+  // — Arena: end game after 30 minutes —
+  if (game.gameType === "arena" && game.startedAt !== null) {
+    if (Date.now() - game.startedAt >= 30 * 60 * 1000) {
       await endGame(game);
       return;
     }
@@ -749,6 +776,7 @@ function makeEmptyGame(
     tickTimer: null,
     wsClients: new Map(),
     respawnTimers: new Map(),
+    startedAt: null,
   };
 }
 
@@ -807,6 +835,42 @@ export function getColorForPlayer(index: number): string {
   return SNAKE_COLORS[index % SNAKE_COLORS.length];
 }
 
+export function spawnArenaPlayer(
+  gameId: string,
+  playerId: string,
+  playerName: string,
+  color: string,
+  prevKills = 0
+): SnakeState | null {
+  const game = activeGames.get(gameId);
+  if (!game || game.status !== "running") return null;
+
+  const timer = game.respawnTimers.get(playerId);
+  if (timer) { clearTimeout(timer); game.respawnTimers.delete(playerId); }
+
+  for (const [id, s] of game.snakes.entries()) {
+    if (s.playerId === playerId) { game.snakes.delete(id); break; }
+  }
+
+  const snake = spawnSnake(game, playerId, playerName, color);
+  snake.kills = prevKills;
+  game.snakes.set(snake.id, snake);
+  logger.info({ gameId, playerId }, "Arena player spawned on connect");
+  return snake;
+}
+
+export function removeArenaPlayer(gameId: string, playerId: string): void {
+  const game = activeGames.get(gameId);
+  if (!game) return;
+
+  const timer = game.respawnTimers.get(playerId);
+  if (timer) { clearTimeout(timer); game.respawnTimers.delete(playerId); }
+
+  for (const [id, s] of game.snakes.entries()) {
+    if (s.playerId === playerId) { game.snakes.delete(id); break; }
+  }
+}
+
 export async function startGame(gameId: string): Promise<boolean> {
   const game = activeGames.get(gameId);
   if (!game || game.status !== "lobby") return false;
@@ -816,6 +880,7 @@ export async function startGame(gameId: string): Promise<boolean> {
   }
 
   game.status = "running";
+  game.startedAt = Date.now();
   await db.update(gamesTable).set({ status: "running" }).where(eq(gamesTable.id, gameId));
 
   game.tickTimer = setInterval(async () => {
@@ -883,8 +948,9 @@ export async function loadGamesFromDb(): Promise<void> {
       });
       activeGames.set(g.id, game);
     } else if (g.status === "lobby" || g.status === "running") {
-      const resumeAsSandboxRunning = gameType === "sandbox" && g.status === "running";
-      const status: GameStatus = resumeAsSandboxRunning ? "lobby" : (g.status as GameStatus);
+      const resumeAsRunning =
+        (gameType === "sandbox" || gameType === "arena") && g.status === "running";
+      const status: GameStatus = resumeAsRunning ? "lobby" : (g.status as GameStatus);
 
       const game = makeEmptyGame({
         id: g.id,
@@ -909,7 +975,7 @@ export async function loadGamesFromDb(): Promise<void> {
 
       activeGames.set(g.id, game);
 
-      if (gameType === "sandbox") {
+      if (gameType === "sandbox" || (gameType === "arena" && g.status === "running")) {
         startGame(g.id).catch(() => {});
       }
     }

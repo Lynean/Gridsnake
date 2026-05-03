@@ -5,13 +5,12 @@ import {
   getGetGameQueryKey,
   useGetGameState,
   useGetGameRankings,
-  useStartGame
 } from "@workspace/api-client-react";
 import { JoinGameDialog } from "@/components/join-game-dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Loader2, Play, Users, Skull, Trophy, AlertTriangle } from "lucide-react";
+import { Loader2, Users, Skull, Trophy, AlertTriangle } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { drawGame, type GameStateForCanvas } from "@/lib/draw-game";
 
@@ -44,14 +43,6 @@ export default function Game() {
       refetchInterval: game?.status === 'running' ? 1000 : 5000,
     }
   });
-
-  const startGame = useStartGame();
-
-  const handleStartGame = () => {
-    if (gameId) {
-      startGame.mutate({ gameId });
-    }
-  };
 
   // Canvas rendering effect
   useEffect(() => {
@@ -101,23 +92,13 @@ export default function Game() {
           </div>
           
           <div className="flex gap-2">
-            {game.status === 'lobby' && (
-              <>
-                <JoinGameDialog gameId={game.id}>
-                  <Button variant="outline" className="border-primary/50 text-primary hover:bg-primary/10">
-                    <Users className="w-4 h-4 mr-2" />
-                    JOIN ARENA
-                  </Button>
-                </JoinGameDialog>
-                <Button 
-                  onClick={handleStartGame}
-                  disabled={startGame.isPending || game.playerCount === 0}
-                  className="bg-primary text-primary-foreground hover:bg-primary/90 font-bold tracking-widest"
-                >
-                  {startGame.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Play className="w-4 h-4 mr-2" />}
-                  START SIMULATION
+            {(game.status === 'lobby' || game.status === 'running') && (
+              <JoinGameDialog gameId={game.id}>
+                <Button variant="outline" className="border-primary/50 text-primary hover:bg-primary/10">
+                  <Users className="w-4 h-4 mr-2" />
+                  JOIN ARENA
                 </Button>
-              </>
+              </JoinGameDialog>
             )}
             {game.status === 'finished' && (
               <Badge variant="destructive" className="px-4 py-1 text-sm font-bold uppercase tracking-widest">
@@ -127,6 +108,11 @@ export default function Game() {
             {game.status === 'running' && (
               <Badge className="bg-primary px-4 py-1 text-sm font-bold uppercase tracking-widest animate-pulse">
                 Active
+              </Badge>
+            )}
+            {game.status === 'lobby' && (
+              <Badge variant="outline" className="px-4 py-1 text-sm font-bold uppercase tracking-widest border-muted-foreground/40">
+                Lobby
               </Badge>
             )}
           </div>
