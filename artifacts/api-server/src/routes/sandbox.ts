@@ -4,6 +4,7 @@ import { db, gamesTable, playersTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import {
   activeGames,
+  createGame,
   addPlayerToGame,
   startGame,
   buildGameStateResponse,
@@ -12,9 +13,7 @@ import {
 const router = Router();
 
 // Get or create a sandbox game for a player token.
-// POST /sandbox  body: { playerName: string, token?: string }
-// If token is provided and matches an existing sandbox player, returns their existing sandbox.
-// Otherwise creates a new sandbox game + player.
+// POST /sandbox  body: { playerName?: string, token?: string }
 router.post("/sandbox", async (req, res) => {
   const { playerName, token } = req.body as { playerName?: string; token?: string };
 
@@ -67,39 +66,16 @@ router.post("/sandbox", async (req, res) => {
     const newToken = uuidv4();
     const color = "#00ff41";
 
-    // Create sandbox game (30x30, 150ms ticks, 10 foods)
-    await db.insert(gamesTable).values({
+    // createGame handles both DB insert and in-memory registration
+    await createGame({
       id: gameId,
       name: `${playerName.trim()}'s Sandbox`,
-      status: "lobby",
+      gridWidth: 30,
+      gridHeight: 30,
+      tickDuration: 150,
+      foodCount: 10,
       gameType: "sandbox",
-      gridWidth: 30,
-      gridHeight: 30,
-      tickDuration: 150,
-      foodCount: 10,
-      currentTick: 0,
     });
-
-    const { activeGames: ag } = await import("../lib/gameEngine");
-    const game = {
-      id: gameId,
-      name: `${playerName.trim()}'s Sandbox`,
-      status: "lobby" as const,
-      gameType: "sandbox" as const,
-      gridWidth: 30,
-      gridHeight: 30,
-      tickDuration: 150,
-      foodCount: 10,
-      currentTick: 0,
-      snakes: new Map(),
-      foods: new Set<string>(),
-      pendingMoves: new Map(),
-      fallbackCodes: new Map(),
-      tickTimer: null,
-      wsClients: new Map(),
-      respawnTimers: new Map(),
-    };
-    ag.set(gameId, game);
 
     // Create player in DB
     await db.insert(playersTable).values({
@@ -111,7 +87,7 @@ router.post("/sandbox", async (req, res) => {
       kills: 0,
     });
 
-    // Add snake to game
+    // Add snake to game engine
     await addPlayerToGame(gameId, playerId, playerName.trim(), color);
 
     // Start game immediately
@@ -121,7 +97,7 @@ router.post("/sandbox", async (req, res) => {
     const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
     const wsUrl = `${proto}://${host}/api/ws?token=${newToken}`;
 
-    const activeGame = ag.get(gameId)!;
+    const activeGame = activeGames.get(gameId)!;
 
     return res.status(201).json({
       player: {

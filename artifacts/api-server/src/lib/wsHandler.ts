@@ -85,12 +85,6 @@ export function setupWebSocketServer(server: Server): WebSocketServer {
       // Register this WS client in the game
       game.wsClients.set(player.id, extWs);
 
-      // Update player connected state
-      db.update(playersTable)
-        .set({})
-        .where(eq(playersTable.id, player.id))
-        .catch(() => {});
-
       wss.emit("connection", ws, request);
     });
   });
