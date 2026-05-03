@@ -4,17 +4,36 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Loader2, FlaskConical, Terminal, Wifi, WifiOff, RefreshCw } from "lucide-react";
+import {
+  Loader2,
+  FlaskConical,
+  Terminal,
+  Wifi,
+  WifiOff,
+  Plus,
+  Copy,
+  Check,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 
-const STORAGE_TOKEN_KEY = "sandbox_token";
-const STORAGE_NAME_KEY = "sandbox_player_name";
+const STORAGE_GAME_KEY = "sandbox_gameId";
 
-interface SandboxState {
+interface SnakeEntry {
   playerId: string;
-  playerName: string;
-  gameId: string;
+  name: string;
   token: string;
+  color: string;
   wsUrl: string;
+  connected: boolean;
+  hasFallback: boolean;
+}
+
+interface SandboxSession {
+  gameId: string;
+  gameName: string;
+  snakes: SnakeEntry[];
+  spectateWsUrl: string;
 }
 
 interface SnakeData {
@@ -77,7 +96,13 @@ function drawGame(canvas: HTMLCanvasElement, gameState: GameState) {
     ctx.shadowColor = "#ffffff";
     ctx.shadowBlur = 6;
     ctx.beginPath();
-    ctx.arc(food.x * cellW + cellW / 2, food.y * cellH + cellH / 2, Math.min(cellW, cellH) * 0.35, 0, Math.PI * 2);
+    ctx.arc(
+      food.x * cellW + cellW / 2,
+      food.y * cellH + cellH / 2,
+      Math.min(cellW, cellH) * 0.35,
+      0,
+      Math.PI * 2
+    );
     ctx.fill();
     ctx.shadowBlur = 0;
   });
@@ -108,20 +133,115 @@ function drawGame(canvas: HTMLCanvasElement, gameState: GameState) {
   });
 }
 
-function SandboxArena({ sandboxState }: { sandboxState: SandboxState }) {
+function CopyButton({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    navigator.clipboard.writeText(value).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
+  return (
+    <button
+      onClick={copy}
+      className="ml-1 shrink-0 text-muted-foreground hover:text-primary transition-colors"
+      title="Copy"
+    >
+      {copied ? <Check className="w-3 h-3 text-primary" /> : <Copy className="w-3 h-3" />}
+    </button>
+  );
+}
+
+function SnakeCard({
+  snake,
+  deaths,
+  alive,
+  length,
+}: {
+  snake: SnakeEntry;
+  deaths: number;
+  alive: boolean;
+  length: number;
+}) {
+  return (
+    <Card className="bg-card border-primary/20">
+      <CardContent className="pt-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span
+              className="w-3 h-3 rounded-sm shrink-0"
+              style={{ background: snake.color, boxShadow: `0 0 6px ${snake.color}` }}
+            />
+            <span className="font-bold font-mono text-sm uppercase tracking-widest">
+              {snake.name}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[10px] font-mono text-muted-foreground">
+            <span>LEN <span className="text-primary font-bold">{length}</span></span>
+            <span className="flex items-center gap-0.5">
+              <RefreshCw className="w-2.5 h-2.5" />
+              <span className="text-destructive font-bold">{deaths}</span>
+            </span>
+            {!alive && (
+              <Badge
+                variant="outline"
+                className="border-destructive/50 text-destructive text-[9px] uppercase animate-pulse px-1"
+              >
+                Respawning…
+              </Badge>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-[10px] uppercase tracking-widest text-muted-foreground">WS Endpoint</p>
+          <div className="flex items-center gap-1 bg-black border border-primary/10 rounded px-2 py-1.5">
+            <span className="font-mono text-primary/70 break-all text-[11px] flex-1 select-all">
+              {snake.wsUrl}
+            </span>
+            <CopyButton value={snake.wsUrl} />
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-[10px] uppercase tracking-widest text-muted-foreground">Token</p>
+          <div className="flex items-center gap-1 bg-black border border-primary/10 rounded px-2 py-1.5">
+            <span className="font-mono text-primary/70 break-all text-[11px] flex-1 select-all">
+              {snake.token}
+            </span>
+            <CopyButton value={snake.token} />
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function SandboxArena({
+  session,
+  onSnakeAdded,
+}: {
+  session: SandboxSession;
+  onSnakeAdded: (snake: SnakeEntry) => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const [connected, setConnected] = useState(false);
   const [gameState, setGameState] = useState<GameState | null>(null);
   const [tick, setTick] = useState(0);
-  const [deathCount, setDeathCount] = useState(0);
-  const [snakeAlive, setSnakeAlive] = useState(true);
-  const prevAliveRef = useRef(true);
+  const deathsRef = useRef<Record<string, number>>({});
+  const prevAliveRef = useRef<Record<string, boolean>>({});
+  const [deaths, setDeaths] = useState<Record<string, number>>({});
+  const [addingSnake, setAddingSnake] = useState(false);
+  const [newSnakeName, setNewSnakeName] = useState("");
+  const [addError, setAddError] = useState("");
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const connect = useCallback(() => {
     if (wsRef.current) wsRef.current.close();
 
-    const url = sandboxState.wsUrl.replace(/^http/, "ws").replace(/^https/, "wss");
+    const url = session.spectateWsUrl.replace(/^http/, "ws").replace(/^https/, "wss");
     const ws = new WebSocket(url);
     wsRef.current = ws;
 
@@ -134,35 +254,24 @@ function SandboxArena({ sandboxState }: { sandboxState: SandboxState }) {
 
     ws.onmessage = (event) => {
       try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === "gameState" || msg.type === "connected") {
-          const gs: GameState = msg.gameState ?? msg.gameState;
-          if (gs) {
-            setGameState(gs);
-            setTick(gs.tick);
-            const mySnake = gs.snakes.find((s) => s.playerId === sandboxState.playerId);
-            if (mySnake) {
-              const isAlive = mySnake.alive;
-              setSnakeAlive(isAlive);
-              if (prevAliveRef.current && !isAlive) {
-                setDeathCount((c) => c + 1);
-              }
-              prevAliveRef.current = isAlive;
+        const msg = JSON.parse(event.data as string);
+        const gs: GameState | undefined = msg.gameState;
+        if (gs) {
+          setGameState(gs);
+          setTick(gs.tick);
+
+          gs.snakes.forEach((s) => {
+            const wasAlive = prevAliveRef.current[s.playerId] ?? true;
+            if (wasAlive && !s.alive) {
+              deathsRef.current[s.playerId] = (deathsRef.current[s.playerId] ?? 0) + 1;
+              setDeaths({ ...deathsRef.current });
             }
-          }
+            prevAliveRef.current[s.playerId] = s.alive;
+          });
         }
-        if (msg.type === "tick") {
-          setTick(msg.tick);
-          const isAlive = msg.snake?.alive ?? true;
-          setSnakeAlive(isAlive);
-          if (prevAliveRef.current && !isAlive) {
-            setDeathCount((c) => c + 1);
-          }
-          prevAliveRef.current = isAlive;
-        }
-      } catch { /* ignore parse errors */ }
+      } catch { /* ignore */ }
     };
-  }, [sandboxState]);
+  }, [session.spectateWsUrl]);
 
   useEffect(() => {
     connect();
@@ -175,14 +284,35 @@ function SandboxArena({ sandboxState }: { sandboxState: SandboxState }) {
     }
   }, [gameState]);
 
-  const mySnake = gameState?.snakes.find((s) => s.playerId === sandboxState.playerId);
+  const handleAddSnake = async () => {
+    if (!newSnakeName.trim()) return;
+    setSubmitting(true);
+    setAddError("");
+    try {
+      const res = await fetch(`/api/sandbox/${session.gameId}/snake`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ playerName: newSnakeName.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Failed to add snake");
+      onSnakeAdded(data as SnakeEntry);
+      setNewSnakeName("");
+      setShowAddForm(false);
+    } catch (err: unknown) {
+      setAddError(err instanceof Error ? err.message : "Unknown error");
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-6">
+      {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <h2 className="text-lg font-bold uppercase tracking-widest text-primary">
-            {sandboxState.playerName}&apos;s Sandbox
+          <h2 className="text-lg font-bold uppercase tracking-widest text-accent">
+            {session.gameName}
           </h2>
           {connected ? (
             <Badge className="bg-primary/20 text-primary border border-primary/40 gap-1 text-[10px] uppercase">
@@ -194,22 +324,13 @@ function SandboxArena({ sandboxState }: { sandboxState: SandboxState }) {
             </Badge>
           )}
         </div>
-        <div className="flex items-center gap-4 text-xs font-mono text-muted-foreground">
-          <span>TICK <span className="text-foreground font-bold">{tick}</span></span>
-          <span>LENGTH <span className="text-primary font-bold">{mySnake?.length ?? 1}</span></span>
-          <span className="flex items-center gap-1">
-            <RefreshCw className="w-3 h-3" />
-            DEATHS <span className="text-destructive font-bold">{deathCount}</span>
-          </span>
-          {!snakeAlive && (
-            <Badge variant="outline" className="border-destructive/50 text-destructive text-[10px] uppercase animate-pulse">
-              Respawning in 1s…
-            </Badge>
-          )}
-        </div>
+        <span className="text-xs font-mono text-muted-foreground">
+          TICK <span className="text-foreground font-bold">{tick}</span>
+        </span>
       </div>
 
-      <div className="border border-primary/20 bg-black rounded overflow-hidden aspect-square w-full max-w-[600px] mx-auto relative">
+      {/* Canvas */}
+      <div className="border border-accent/20 bg-black rounded overflow-hidden aspect-square w-full max-w-[560px] mx-auto relative">
         <canvas
           ref={canvasRef}
           className="w-full h-full"
@@ -217,40 +338,76 @@ function SandboxArena({ sandboxState }: { sandboxState: SandboxState }) {
         />
         {!gameState && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/80">
-            <Loader2 className="w-8 h-8 animate-spin text-primary" />
+            <Loader2 className="w-8 h-8 animate-spin text-accent" />
           </div>
         )}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-        <Card className="bg-card border-primary/20">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-[11px] uppercase tracking-widest text-muted-foreground">WebSocket Endpoint</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="font-mono text-primary/70 break-all bg-black border border-primary/10 rounded p-2 select-all text-[11px]">
-              {sandboxState.wsUrl}
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="bg-card border-primary/20">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-[11px] uppercase tracking-widest text-muted-foreground">Authentication Token</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="font-mono text-primary/70 break-all bg-black border border-primary/10 rounded p-2 select-all text-[11px]">
-              {sandboxState.token}
-            </div>
-          </CardContent>
-        </Card>
+      {/* Snake list */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-[11px] uppercase tracking-widest text-muted-foreground font-mono">
+            Snakes ({session.snakes.length})
+          </h3>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => { setShowAddForm((v) => !v); setAddError(""); }}
+            className="text-[11px] border-accent/40 text-accent hover:bg-accent/10 uppercase tracking-widest h-7 px-3 gap-1.5"
+          >
+            <Plus className="w-3 h-3" />
+            Add Snake
+          </Button>
+        </div>
+
+        {showAddForm && (
+          <Card className="bg-card border-accent/30">
+            <CardContent className="pt-4 space-y-3">
+              <div className="flex gap-2">
+                <Input
+                  placeholder="e.g. Beta_Bot"
+                  value={newSnakeName}
+                  onChange={(e) => setNewSnakeName(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") handleAddSnake(); }}
+                  className="bg-background border-accent/30 focus-visible:ring-accent font-mono text-sm h-8"
+                  autoFocus
+                />
+                <Button
+                  onClick={handleAddSnake}
+                  disabled={!newSnakeName.trim() || submitting}
+                  className="bg-accent text-accent-foreground hover:bg-accent/90 font-bold uppercase tracking-widest shrink-0 h-8 px-3 text-xs gap-1.5"
+                >
+                  {submitting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
+                  {submitting ? "Adding…" : "Add"}
+                </Button>
+              </div>
+              {addError && <p className="text-xs text-destructive">{addError}</p>}
+            </CardContent>
+          </Card>
+        )}
+
+        <div className="grid grid-cols-1 gap-3">
+          {session.snakes.map((snake) => {
+            const liveSnake = gameState?.snakes.find((s) => s.playerId === snake.playerId);
+            return (
+              <SnakeCard
+                key={snake.playerId}
+                snake={snake}
+                deaths={deaths[snake.playerId] ?? 0}
+                alive={liveSnake?.alive ?? true}
+                length={liveSnake?.length ?? 1}
+              />
+            );
+          })}
+        </div>
       </div>
 
       <Card className="bg-card/50 border-accent/20">
         <CardContent className="pt-4">
           <p className="text-xs text-muted-foreground leading-relaxed">
-            Connect your bot to the endpoint above. The sandbox runs solo — no other snakes, food respawns continuously.
-            When your bot dies (wall or self-loop), it automatically <span className="text-accent font-bold">respawns after 1 second</span>.
-            Use this to iterate on your bot without affecting the competitive arena.
+            Each snake has its own <span className="text-accent font-bold">token and WebSocket endpoint</span>.
+            Connect a different bot process to each one. All snakes share the same 30×30 arena — they can collide
+            with each other and steal body segments. On death, each respawns individually after 1 second.
           </p>
         </CardContent>
       </Card>
@@ -259,39 +416,27 @@ function SandboxArena({ sandboxState }: { sandboxState: SandboxState }) {
 }
 
 export default function Sandbox() {
-  const [sandboxState, setSandboxState] = useState<SandboxState | null>(null);
+  const [session, setSession] = useState<SandboxSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [playerName, setPlayerName] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const token = localStorage.getItem(STORAGE_TOKEN_KEY);
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    // Try to restore existing sandbox
-    fetch("/api/sandbox", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token }),
-    })
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.token) {
-          setSandboxState({
-            playerId: data.player.id,
-            playerName: data.player.name,
-            gameId: data.gameId,
-            token: data.token,
-            wsUrl: data.wsUrl,
-          });
-        } else {
-          localStorage.removeItem(STORAGE_TOKEN_KEY);
-        }
+    const gameId = localStorage.getItem(STORAGE_GAME_KEY);
+    if (!gameId) { setLoading(false); return; }
+
+    fetch(`/api/sandbox/${gameId}`)
+      .then((r) => {
+        if (!r.ok) throw new Error("not found");
+        return r.json();
       })
-      .catch(() => localStorage.removeItem(STORAGE_TOKEN_KEY))
+      .then((data) => {
+        setSession(data as SandboxSession);
+      })
+      .catch(() => {
+        localStorage.removeItem(STORAGE_GAME_KEY);
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -307,34 +452,31 @@ export default function Sandbox() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to create sandbox");
-
-      localStorage.setItem(STORAGE_TOKEN_KEY, data.token);
-      localStorage.setItem(STORAGE_NAME_KEY, playerName.trim());
-      setSandboxState({
-        playerId: data.player.id,
-        playerName: data.player.name,
-        gameId: data.gameId,
-        token: data.token,
-        wsUrl: data.wsUrl,
-      });
-    } catch (err: any) {
-      setError(err.message ?? "Unknown error");
+      localStorage.setItem(STORAGE_GAME_KEY, data.gameId);
+      setSession(data as SandboxSession);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Unknown error");
     } finally {
       setCreating(false);
     }
   };
 
   const handleReset = () => {
-    localStorage.removeItem(STORAGE_TOKEN_KEY);
-    localStorage.removeItem(STORAGE_NAME_KEY);
-    setSandboxState(null);
+    localStorage.removeItem(STORAGE_GAME_KEY);
+    setSession(null);
     setPlayerName("");
+  };
+
+  const handleSnakeAdded = (snake: SnakeEntry) => {
+    setSession((prev) =>
+      prev ? { ...prev, snakes: [...prev.snakes, snake] } : prev
+    );
   };
 
   if (loading) {
     return (
       <div className="flex flex-1 items-center justify-center">
-        <Loader2 className="w-8 h-8 animate-spin text-primary" />
+        <Loader2 className="w-8 h-8 animate-spin text-accent" />
       </div>
     );
   }
@@ -345,40 +487,48 @@ export default function Sandbox() {
         <div className="flex items-center gap-3">
           <FlaskConical className="w-6 h-6 text-accent" />
           <div>
-            <h1 className="text-xl font-bold uppercase tracking-widest text-accent">Simulated Environment</h1>
+            <h1 className="text-xl font-bold uppercase tracking-widest text-accent">
+              Simulated Environment
+            </h1>
             <p className="text-xs text-muted-foreground uppercase tracking-widest mt-0.5">
-              Private solo sandbox — bot respawns automatically on death
+              Private sandbox — multiple bots, auto-respawn on death
             </p>
           </div>
         </div>
-        {sandboxState && (
+        {session && (
           <Button
             variant="outline"
             size="sm"
             onClick={handleReset}
-            className="text-xs border-muted-foreground/30 text-muted-foreground hover:text-destructive hover:border-destructive/50"
+            className="text-xs border-muted-foreground/30 text-muted-foreground hover:text-destructive hover:border-destructive/50 gap-1.5"
           >
-            Reset Sandbox
+            <Trash2 className="w-3 h-3" />
+            Reset
           </Button>
         )}
       </div>
 
-      {sandboxState ? (
-        <SandboxArena sandboxState={sandboxState} />
+      {session ? (
+        <SandboxArena session={session} onSnakeAdded={handleSnakeAdded} />
       ) : (
         <Card className="bg-card border-accent/20">
           <CardHeader>
-            <CardTitle className="text-accent uppercase tracking-widest text-base">Initialize Sandbox</CardTitle>
+            <CardTitle className="text-accent uppercase tracking-widest text-base">
+              Initialize Sandbox
+            </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Your sandbox is a private 30×30 arena that runs forever. Your bot connects via WebSocket —
-              when it dies, it respawns automatically after 1 second. No opponents, just your bot and food.
-              A token is saved to your browser so you can come back to the same sandbox.
+              Your sandbox is a private 30×30 arena that runs forever. Start with one bot and add more later —
+              each gets its own token and WebSocket endpoint. Bots can battle each other and respawn after 1 second on death.
+              The sandbox is saved to your browser so you can return to it anytime.
             </p>
             <div className="space-y-2">
-              <Label htmlFor="sbName" className="text-xs uppercase tracking-widest text-muted-foreground">
-                Bot / Display Name
+              <Label
+                htmlFor="sbName"
+                className="text-xs uppercase tracking-widest text-muted-foreground"
+              >
+                First Bot Name
               </Label>
               <div className="flex gap-2">
                 <Input
@@ -388,13 +538,11 @@ export default function Sandbox() {
                   onChange={(e) => setPlayerName(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") handleCreate(); }}
                   className="bg-background border-accent/30 focus-visible:ring-accent font-mono"
-                  data-testid="input-sandbox-name"
                 />
                 <Button
                   onClick={handleCreate}
                   disabled={!playerName.trim() || creating}
                   className="bg-accent text-accent-foreground hover:bg-accent/90 font-bold uppercase tracking-widest shrink-0"
-                  data-testid="button-create-sandbox"
                 >
                   {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Terminal className="w-4 h-4" />}
                   {creating ? "Creating…" : "Create"}

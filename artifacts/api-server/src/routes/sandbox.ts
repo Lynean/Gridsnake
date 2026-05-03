@@ -8,50 +8,157 @@ import {
   addPlayerToGame,
   startGame,
   buildGameStateResponse,
+  getColorForPlayer,
 } from "../lib/gameEngine";
 
 const router = Router();
 
-// Get or create a sandbox game for a player token.
-// POST /sandbox  body: { playerName?: string, token?: string }
-router.post("/sandbox", async (req, res) => {
-  const { playerName, token } = req.body as { playerName?: string; token?: string };
+function buildWsBase(req: import("express").Request) {
+  const host = req.headers.host ?? "localhost";
+  const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
+  return { host, proto };
+}
 
-  // If existing token: look up the player and return their sandbox
-  if (token) {
-    const [existingPlayer] = await db
+// GET /sandbox/:gameId — return all snakes in a sandbox (used on page restore)
+router.get("/sandbox/:gameId", async (req, res) => {
+  const { gameId } = req.params;
+
+  const [dbGame] = await db
+    .select()
+    .from(gamesTable)
+    .where(eq(gamesTable.id, gameId))
+    .limit(1);
+
+  if (!dbGame || dbGame.gameType !== "sandbox") {
+    return res.status(404).json({ error: "Sandbox not found" });
+  }
+
+  const players = await db
+    .select()
+    .from(playersTable)
+    .where(eq(playersTable.gameId, gameId));
+
+  const { host, proto } = buildWsBase(req);
+  const game = activeGames.get(gameId);
+
+  const snakes = players.map((p) => ({
+    playerId: p.id,
+    name: p.name,
+    token: p.token,
+    color: p.color ?? "#00ff41",
+    wsUrl: `${proto}://${host}/api/ws?token=${p.token}`,
+    connected: game ? game.wsClients.has(p.id) : false,
+    hasFallback: !!p.fallbackCode,
+  }));
+
+  return res.json({
+    gameId,
+    gameName: dbGame.name,
+    snakes,
+    spectateWsUrl: `${proto}://${host}/api/spectate/${gameId}`,
+    gameState: game ? buildGameStateResponse(game) : null,
+  });
+});
+
+// POST /sandbox/:gameId/snake — add a new snake to an existing sandbox
+router.post("/sandbox/:gameId/snake", async (req, res) => {
+  const { gameId } = req.params;
+  const { playerName } = req.body as { playerName?: string };
+
+  if (!playerName || typeof playerName !== "string" || !playerName.trim()) {
+    return res.status(400).json({ error: "playerName is required" });
+  }
+
+  const [dbGame] = await db
+    .select()
+    .from(gamesTable)
+    .where(eq(gamesTable.id, gameId))
+    .limit(1);
+
+  if (!dbGame || dbGame.gameType !== "sandbox") {
+    return res.status(404).json({ error: "Sandbox not found" });
+  }
+
+  const existingPlayers = await db
+    .select()
+    .from(playersTable)
+    .where(eq(playersTable.gameId, gameId));
+
+  const color = getColorForPlayer(existingPlayers.length);
+  const playerId = uuidv4();
+  const newToken = uuidv4();
+
+  try {
+    await db.insert(playersTable).values({
+      id: playerId,
+      name: playerName.trim(),
+      gameId,
+      token: newToken,
+      color,
+      kills: 0,
+    });
+
+    await addPlayerToGame(gameId, playerId, playerName.trim(), color);
+
+    const { host, proto } = buildWsBase(req);
+    const wsUrl = `${proto}://${host}/api/ws?token=${newToken}`;
+
+    return res.status(201).json({
+      playerId,
+      name: playerName.trim(),
+      token: newToken,
+      color,
+      wsUrl,
+      connected: false,
+      hasFallback: false,
+    });
+  } catch (err) {
+    req.log.error({ err }, "Failed to add snake to sandbox");
+    return res.status(500).json({ error: "Failed to add snake" });
+  }
+});
+
+// POST /sandbox — create a new sandbox with the first snake
+router.post("/sandbox", async (req, res) => {
+  const { playerName, gameId: restoreId } = req.body as {
+    playerName?: string;
+    gameId?: string;
+  };
+
+  // Restore by gameId
+  if (restoreId) {
+    const [dbGame] = await db
       .select()
-      .from(playersTable)
-      .where(eq(playersTable.token, token))
+      .from(gamesTable)
+      .where(eq(gamesTable.id, restoreId))
       .limit(1);
 
-    if (existingPlayer) {
-      const [dbGame] = await db
+    if (dbGame && dbGame.gameType === "sandbox") {
+      const players = await db
         .select()
-        .from(gamesTable)
-        .where(eq(gamesTable.id, existingPlayer.gameId))
-        .limit(1);
+        .from(playersTable)
+        .where(eq(playersTable.gameId, restoreId));
 
-      if (dbGame && dbGame.gameType === "sandbox") {
-        const game = activeGames.get(existingPlayer.gameId);
-        const host = req.headers.host ?? "localhost";
-        const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
-        const wsUrl = `${proto}://${host}/api/ws?token=${token}`;
+      const { host, proto } = buildWsBase(req);
+      const game = activeGames.get(restoreId);
 
-        return res.json({
-          player: {
-            id: existingPlayer.id,
-            name: existingPlayer.name,
-            gameId: existingPlayer.gameId,
-            connected: game ? game.wsClients.has(existingPlayer.id) : false,
-            hasFallback: !!existingPlayer.fallbackCode,
-          },
-          token,
-          wsUrl,
-          gameId: existingPlayer.gameId,
-          gameState: game ? buildGameStateResponse(game) : null,
-        });
-      }
+      const snakes = players.map((p) => ({
+        playerId: p.id,
+        name: p.name,
+        token: p.token,
+        color: p.color ?? "#00ff41",
+        wsUrl: `${proto}://${host}/api/ws?token=${p.token}`,
+        connected: game ? game.wsClients.has(p.id) : false,
+        hasFallback: !!p.fallbackCode,
+      }));
+
+      return res.json({
+        gameId: restoreId,
+        gameName: dbGame.name,
+        snakes,
+        spectateWsUrl: `${proto}://${host}/api/spectate/${restoreId}`,
+        gameState: game ? buildGameStateResponse(game) : null,
+      });
     }
   }
 
@@ -64,9 +171,8 @@ router.post("/sandbox", async (req, res) => {
     const gameId = uuidv4();
     const playerId = uuidv4();
     const newToken = uuidv4();
-    const color = "#00ff41";
+    const color = getColorForPlayer(0);
 
-    // createGame handles both DB insert and in-memory registration
     await createGame({
       id: gameId,
       name: `${playerName.trim()}'s Sandbox`,
@@ -77,7 +183,6 @@ router.post("/sandbox", async (req, res) => {
       gameType: "sandbox",
     });
 
-    // Create player in DB
     await db.insert(playersTable).values({
       id: playerId,
       name: playerName.trim(),
@@ -87,29 +192,27 @@ router.post("/sandbox", async (req, res) => {
       kills: 0,
     });
 
-    // Add snake to game engine
     await addPlayerToGame(gameId, playerId, playerName.trim(), color);
-
-    // Start game immediately
     await startGame(gameId);
 
-    const host = req.headers.host ?? "localhost";
-    const proto = req.headers["x-forwarded-proto"] === "https" ? "wss" : "ws";
-    const wsUrl = `${proto}://${host}/api/ws?token=${newToken}`;
-
+    const { host, proto } = buildWsBase(req);
     const activeGame = activeGames.get(gameId)!;
 
     return res.status(201).json({
-      player: {
-        id: playerId,
-        name: playerName.trim(),
-        gameId,
-        connected: false,
-        hasFallback: false,
-      },
-      token: newToken,
-      wsUrl,
       gameId,
+      gameName: `${playerName.trim()}'s Sandbox`,
+      snakes: [
+        {
+          playerId,
+          name: playerName.trim(),
+          token: newToken,
+          color,
+          wsUrl: `${proto}://${host}/api/ws?token=${newToken}`,
+          connected: false,
+          hasFallback: false,
+        },
+      ],
+      spectateWsUrl: `${proto}://${host}/api/spectate/${gameId}`,
       gameState: buildGameStateResponse(activeGame),
     });
   } catch (err) {
