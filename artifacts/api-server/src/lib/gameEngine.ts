@@ -7,6 +7,7 @@ import { spawnSync } from "child_process";
 export type Direction = "up" | "down" | "left" | "right";
 export type Move = "left" | "right" | "keep";
 export type GameStatus = "lobby" | "running" | "finished";
+export type GameType = "arena" | "sandbox";
 
 export interface Coord {
   x: number;
@@ -22,27 +23,28 @@ export interface SnakeState {
   alive: boolean;
   color: string;
   kills: number;
-  growBuffer: number; // segments to grow at tail
+  growBuffer: number;
 }
 
 export interface ActiveGame {
   id: string;
   name: string;
   status: GameStatus;
+  gameType: GameType;
   gridWidth: number;
   gridHeight: number;
   tickDuration: number;
   foodCount: number;
   currentTick: number;
   snakes: Map<string, SnakeState>;
-  foods: Set<string>; // "x,y" encoded
-  pendingMoves: Map<string, Move | null>; // playerId -> move
-  fallbackCodes: Map<string, string>; // playerId -> python code
+  foods: Set<string>;
+  pendingMoves: Map<string, Move | null>;
+  fallbackCodes: Map<string, string>;
   tickTimer: NodeJS.Timeout | null;
-  wsClients: Map<string, unknown>; // playerId -> ws client (typed in wsHandler)
+  wsClients: Map<string, unknown>;
+  respawnTimers: Map<string, NodeJS.Timeout>;
 }
 
-// In-memory store of active games
 export const activeGames = new Map<string, ActiveGame>();
 
 const SNAKE_COLORS = [
@@ -157,14 +159,13 @@ function spawnSnake(game: ActiveGame, playerId: string, playerName: string, colo
         alive: true,
         color,
         kills: 0,
-        growBuffer: 2, // start with a bit of growth
+        growBuffer: 2,
       };
       return snake;
     }
     attempts++;
   }
 
-  // fallback: center
   const snake: SnakeState = {
     id: uuidv4(),
     playerId,
@@ -184,14 +185,8 @@ export function computeViewMap(game: ActiveGame, snake: SnakeState): number[][] 
   const size = 2 * radius + 1;
   const head = snake.body[0];
 
-  // Build map filled with 0 (empty)
   const map: number[][] = Array.from({ length: size }, () => new Array(size).fill(0));
 
-  // Encode values:
-  // 0 = empty, 1 = wall/out-of-bounds, 2 = own head, 3 = own body,
-  // 4 = other snake head, 5 = other snake body, 6 = food
-
-  // Fill out-of-bounds as walls
   for (let row = 0; row < size; row++) {
     for (let col = 0; col < size; col++) {
       const gx = head.x + (col - radius);
@@ -202,7 +197,6 @@ export function computeViewMap(game: ActiveGame, snake: SnakeState): number[][] 
     }
   }
 
-  // Place food
   for (const foodKey of game.foods) {
     const f = parseCoord(foodKey);
     const col = f.x - head.x + radius;
@@ -212,7 +206,6 @@ export function computeViewMap(game: ActiveGame, snake: SnakeState): number[][] 
     }
   }
 
-  // Place other snakes
   for (const other of game.snakes.values()) {
     if (!other.alive || other.id === snake.id) continue;
     for (let i = 0; i < other.body.length; i++) {
@@ -225,7 +218,6 @@ export function computeViewMap(game: ActiveGame, snake: SnakeState): number[][] 
     }
   }
 
-  // Place own body (overwrites anything else)
   for (let i = 1; i < snake.body.length; i++) {
     const seg = snake.body[i];
     const col = seg.x - head.x + radius;
@@ -235,7 +227,6 @@ export function computeViewMap(game: ActiveGame, snake: SnakeState): number[][] 
     }
   }
 
-  // Own head at center
   map[radius][radius] = 2;
 
   return map;
@@ -266,6 +257,7 @@ export function buildGameStateResponse(game: ActiveGame) {
     gameId: game.id,
     tick: game.currentTick,
     status: game.status,
+    gameType: game.gameType,
     snakes: Array.from(game.snakes.values()).map((s) => ({
       id: s.id,
       playerId: s.playerId,
@@ -297,7 +289,6 @@ export function buildRankings(game: ActiveGame) {
   return entries.map((e, i) => ({ rank: i + 1, ...e }));
 }
 
-// Run Python fallback code with game state as stdin
 function runPythonFallback(code: string, tickData: unknown, timeoutMs: number): Move | null {
   try {
     const input = JSON.stringify(tickData);
@@ -316,10 +307,34 @@ function runPythonFallback(code: string, tickData: unknown, timeoutMs: number): 
   }
 }
 
-// Broadcast function - will be set by wsHandler
 export let broadcastGameState: ((game: ActiveGame) => void) | null = null;
 export function setBroadcastFn(fn: (game: ActiveGame) => void) {
   broadcastGameState = fn;
+}
+
+// Respawn a dead snake in a sandbox game after 1 second
+function scheduleSandboxRespawn(game: ActiveGame, snake: SnakeState): void {
+  // Cancel any existing respawn timer for this player
+  const existing = game.respawnTimers.get(snake.playerId);
+  if (existing) clearTimeout(existing);
+
+  const timer = setTimeout(() => {
+    game.respawnTimers.delete(snake.playerId);
+    if (game.status !== "running") return;
+
+    // Remove old dead snake entry
+    game.snakes.delete(snake.id);
+
+    // Spawn a fresh snake for the same player
+    const newSnake = spawnSnake(game, snake.playerId, snake.playerName, snake.color);
+    newSnake.kills = snake.kills; // preserve kill count
+    game.snakes.set(newSnake.id, newSnake);
+
+    logger.info({ gameId: game.id, playerId: snake.playerId }, "Sandbox snake respawned");
+    if (broadcastGameState) broadcastGameState(game);
+  }, 1000);
+
+  game.respawnTimers.set(snake.playerId, timer);
 }
 
 async function tick(game: ActiveGame) {
@@ -327,7 +342,6 @@ async function tick(game: ActiveGame) {
 
   game.currentTick++;
 
-  // Persist tick count periodically
   if (game.currentTick % 10 === 0) {
     db.update(gamesTable)
       .set({ currentTick: game.currentTick })
@@ -340,7 +354,6 @@ async function tick(game: ActiveGame) {
     if (!snake.alive) continue;
     let move = game.pendingMoves.get(snake.playerId) ?? null;
 
-    // If no move received, run fallback
     if (move === null) {
       const fallback = game.fallbackCodes.get(snake.playerId);
       if (fallback) {
@@ -353,10 +366,8 @@ async function tick(game: ActiveGame) {
     newDirections.set(snake.id, newDir);
   }
 
-  // Reset pending moves
   game.pendingMoves.clear();
 
-  // Compute new head positions
   const newHeads = new Map<string, Coord>();
   for (const snake of game.snakes.values()) {
     if (!snake.alive) continue;
@@ -365,8 +376,6 @@ async function tick(game: ActiveGame) {
     newHeads.set(snake.id, moveHead(snake.body[0], dir));
   }
 
-  // Build occupancy map of all current body segments (excluding heads)
-  // bodyMap: "x,y" -> { snakeId, bodyIndex }
   const bodyMap = new Map<string, { snakeId: string; bodyIndex: number }>();
   for (const snake of game.snakes.values()) {
     if (!snake.alive) continue;
@@ -376,37 +385,31 @@ async function tick(game: ActiveGame) {
     }
   }
 
-  // Process each alive snake
   const killedSnakes = new Set<string>();
 
   for (const snake of game.snakes.values()) {
     if (!snake.alive) continue;
     const newHead = newHeads.get(snake.id)!;
 
-    // 1. Edge collision → die
     if (isOutOfBounds(newHead, game.gridWidth, game.gridHeight)) {
       killedSnakes.add(snake.id);
       continue;
     }
 
-    // 2. Self collision → loop cut
     const selfIndex = snake.body.findIndex(
       (seg) => seg.x === newHead.x && seg.y === newHead.y
     );
     if (selfIndex !== -1) {
-      // Keep body[0..selfIndex] as the loop, cut the tail
       snake.body = [newHead, ...snake.body.slice(0, selfIndex + 1)];
       snake.growBuffer = 0;
       continue;
     }
 
-    // 3. Head-to-head collision: both snakes hitting each other or same cell
     let headCollision = false;
     for (const other of game.snakes.values()) {
       if (!other.alive || other.id === snake.id) continue;
       const otherHead = newHeads.get(other.id)!;
       if (otherHead && otherHead.x === newHead.x && otherHead.y === newHead.y) {
-        // Both die (or larger eats smaller — for simplicity, both die)
         killedSnakes.add(snake.id);
         killedSnakes.add(other.id);
         headCollision = true;
@@ -415,42 +418,34 @@ async function tick(game: ActiveGame) {
     }
     if (headCollision) continue;
 
-    // 4. Inter-snake body collision: snake hits another snake's body
     const bodyHit = bodyMap.get(coordKey(newHead.x, newHead.y));
     if (bodyHit && bodyHit.snakeId !== snake.id) {
       const victimSnake = game.snakes.get(bodyHit.snakeId);
       if (victimSnake && victimSnake.alive) {
-        // Cut victim's body at hit point
         const cutIndex = bodyHit.bodyIndex;
-        const cutSegments = victimSnake.body.slice(cutIndex); // segments from hit point to tail
-        victimSnake.body = victimSnake.body.slice(0, cutIndex); // victim keeps head part
+        const cutSegments = victimSnake.body.slice(cutIndex);
+        victimSnake.body = victimSnake.body.slice(0, cutIndex);
         victimSnake.growBuffer = Math.max(0, victimSnake.growBuffer - cutSegments.length);
 
-        // Killer gains the cut length
         snake.kills++;
         snake.growBuffer += cutSegments.length;
 
-        // If victim body is empty, kill them
         if (victimSnake.body.length === 0) {
           killedSnakes.add(victimSnake.id);
         }
       }
     }
 
-    // Move snake forward
     if (!killedSnakes.has(snake.id)) {
       snake.body = [newHead, ...snake.body];
 
-      // Check food
       const foodKey = coordKey(newHead.x, newHead.y);
       if (game.foods.has(foodKey)) {
         game.foods.delete(foodKey);
         snake.growBuffer++;
-        // Spawn replacement food
         spawnFood(game);
       }
 
-      // Remove tail if not growing
       if (snake.growBuffer > 0) {
         snake.growBuffer--;
       } else {
@@ -462,17 +457,24 @@ async function tick(game: ActiveGame) {
   // Apply kills
   for (const snakeId of killedSnakes) {
     const s = game.snakes.get(snakeId);
-    if (s) s.alive = false;
+    if (!s) continue;
+    s.alive = false;
+
+    // In sandbox mode: schedule auto-respawn instead of ending the game
+    if (game.gameType === "sandbox") {
+      scheduleSandboxRespawn(game, s);
+    }
   }
 
-  // Check if game is over (0 or 1 snake alive)
-  const aliveSnakes = Array.from(game.snakes.values()).filter((s) => s.alive);
-  if (game.snakes.size > 1 && aliveSnakes.length <= 1) {
-    await endGame(game);
-    return;
+  // Arena mode: end game when 0 or 1 snakes remain alive
+  if (game.gameType === "arena") {
+    const aliveSnakes = Array.from(game.snakes.values()).filter((s) => s.alive);
+    if (game.snakes.size > 1 && aliveSnakes.length <= 1) {
+      await endGame(game);
+      return;
+    }
   }
 
-  // Broadcast state
   if (broadcastGameState) broadcastGameState(game);
 }
 
@@ -483,11 +485,14 @@ export async function createGame(data: {
   gridHeight: number;
   tickDuration: number;
   foodCount: number;
+  gameType?: GameType;
 }): Promise<void> {
+  const gameType: GameType = data.gameType ?? "arena";
   await db.insert(gamesTable).values({
     id: data.id,
     name: data.name,
     status: "lobby",
+    gameType,
     gridWidth: data.gridWidth,
     gridHeight: data.gridHeight,
     tickDuration: data.tickDuration,
@@ -499,6 +504,7 @@ export async function createGame(data: {
     id: data.id,
     name: data.name,
     status: "lobby",
+    gameType,
     gridWidth: data.gridWidth,
     gridHeight: data.gridHeight,
     tickDuration: data.tickDuration,
@@ -510,6 +516,7 @@ export async function createGame(data: {
     fallbackCodes: new Map(),
     tickTimer: null,
     wsClients: new Map(),
+    respawnTimers: new Map(),
   };
 
   activeGames.set(game.id, game);
@@ -537,7 +544,6 @@ export async function startGame(gameId: string): Promise<boolean> {
   const game = activeGames.get(gameId);
   if (!game || game.status !== "lobby") return false;
 
-  // Spawn initial food
   for (let i = 0; i < game.foodCount; i++) {
     spawnFood(game);
   }
@@ -545,14 +551,13 @@ export async function startGame(gameId: string): Promise<boolean> {
   game.status = "running";
   await db.update(gamesTable).set({ status: "running" }).where(eq(gamesTable.id, gameId));
 
-  // Start game loop
   game.tickTimer = setInterval(async () => {
     await tick(game).catch((err) => {
       logger.error({ err }, "Tick error");
     });
   }, game.tickDuration);
 
-  logger.info({ gameId }, "Game started");
+  logger.info({ gameId, gameType: game.gameType }, "Game started");
   return true;
 }
 
@@ -563,13 +568,16 @@ export async function endGame(game: ActiveGame): Promise<void> {
     game.tickTimer = null;
   }
 
+  // Clear any pending respawn timers
+  for (const timer of game.respawnTimers.values()) clearTimeout(timer);
+  game.respawnTimers.clear();
+
   await db
     .update(gamesTable)
     .set({ status: "finished", currentTick: game.currentTick })
     .where(eq(gamesTable.id, game.id))
     .catch(() => {});
 
-  // Persist final kill counts
   for (const snake of game.snakes.values()) {
     await db
       .update(playersTable)
@@ -593,12 +601,14 @@ export async function loadGamesFromDb(): Promise<void> {
   const players = await db.select().from(playersTable);
 
   for (const g of games) {
+    const gameType: GameType = (g.gameType as GameType) ?? "arena";
+
     if (g.status === "finished") {
-      // Load finished games in read-only state (no timer)
       const game: ActiveGame = {
         id: g.id,
         name: g.name,
         status: "finished" as GameStatus,
+        gameType,
         gridWidth: g.gridWidth,
         gridHeight: g.gridHeight,
         tickDuration: g.tickDuration,
@@ -610,13 +620,19 @@ export async function loadGamesFromDb(): Promise<void> {
         fallbackCodes: new Map(),
         tickTimer: null,
         wsClients: new Map(),
+        respawnTimers: new Map(),
       };
       activeGames.set(g.id, game);
-    } else if (g.status === "lobby") {
+    } else if (g.status === "lobby" || g.status === "running") {
+      // Running games that were interrupted come back as lobby (arena) or running (sandbox)
+      const resumeAsSandboxRunning = gameType === "sandbox" && g.status === "running";
+      const status: GameStatus = resumeAsSandboxRunning ? "lobby" : (g.status as GameStatus);
+
       const game: ActiveGame = {
         id: g.id,
         name: g.name,
-        status: "lobby" as GameStatus,
+        status,
+        gameType,
         gridWidth: g.gridWidth,
         gridHeight: g.gridHeight,
         tickDuration: g.tickDuration,
@@ -628,9 +644,9 @@ export async function loadGamesFromDb(): Promise<void> {
         fallbackCodes: new Map(),
         tickTimer: null,
         wsClients: new Map(),
+        respawnTimers: new Map(),
       };
 
-      // Re-attach players in lobby
       const gamePlayers = players.filter((p) => p.gameId === g.id);
       for (let i = 0; i < gamePlayers.length; i++) {
         const p = gamePlayers[i];
@@ -642,7 +658,11 @@ export async function loadGamesFromDb(): Promise<void> {
       }
 
       activeGames.set(g.id, game);
+
+      // Auto-start sandbox games
+      if (gameType === "sandbox") {
+        startGame(g.id).catch(() => {});
+      }
     }
-    // Running games that were interrupted get set to lobby status on restart
   }
 }

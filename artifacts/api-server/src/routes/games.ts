@@ -19,22 +19,24 @@ import {
 
 const router = Router();
 
-// List all games
+// List all arena games (excludes sandbox games)
 router.get("/games", async (req, res) => {
   try {
     const games = await db.select().from(gamesTable).orderBy(gamesTable.createdAt);
-    const result = games.map((g) => {
-      const active = activeGames.get(g.id);
-      return {
-        id: g.id,
-        name: g.name,
-        status: g.status,
-        playerCount: active ? active.snakes.size : 0,
-        gridWidth: g.gridWidth,
-        gridHeight: g.gridHeight,
-        tickDuration: g.tickDuration,
-      };
-    });
+    const result = games
+      .filter((g) => (g.gameType ?? "arena") === "arena")
+      .map((g) => {
+        const active = activeGames.get(g.id);
+        return {
+          id: g.id,
+          name: g.name,
+          status: g.status,
+          playerCount: active ? active.snakes.size : 0,
+          gridWidth: g.gridWidth,
+          gridHeight: g.gridHeight,
+          tickDuration: g.tickDuration,
+        };
+      });
     res.json(result);
   } catch (err) {
     req.log.error({ err }, "Failed to list games");

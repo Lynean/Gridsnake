@@ -4,6 +4,7 @@ export const gamesTable = pgTable("games", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   status: text("status").notNull().default("lobby"),
+  gameType: text("game_type").notNull().default("arena"),
   gridWidth: integer("grid_width").notNull().default(40),
   gridHeight: integer("grid_height").notNull().default(40),
   tickDuration: integer("tick_duration").notNull().default(300),
