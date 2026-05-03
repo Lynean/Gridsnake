@@ -8,22 +8,42 @@ export type Direction = "up" | "down" | "left" | "right";
 export type Move = "left" | "right" | "keep";
 export type GameStatus = "lobby" | "running" | "finished";
 export type GameType = "arena" | "sandbox";
+export type PowerUpType = "speed" | "shield";
 
 export interface Coord {
   x: number;
   y: number;
 }
 
+export interface PowerUp {
+  id: string;
+  type: PowerUpType;
+  x: number;
+  y: number;
+  expiresAtTick: number;
+}
+
+export interface Portal {
+  id: string;
+  pairId: string;
+  label: number;
+  x: number;
+  y: number;
+  expiresAtTick: number;
+}
+
 export interface SnakeState {
   id: string;
   playerId: string;
   playerName: string;
-  body: Coord[]; // index 0 is head
+  body: Coord[];
   direction: Direction;
   alive: boolean;
   color: string;
   kills: number;
   growBuffer: number;
+  speedBoostUntil: number;
+  hasShield: boolean;
 }
 
 export interface ActiveGame {
@@ -38,6 +58,10 @@ export interface ActiveGame {
   currentTick: number;
   snakes: Map<string, SnakeState>;
   foods: Set<string>;
+  powerUps: Map<string, PowerUp>;
+  portals: Map<string, Portal>;
+  fogActive: boolean;
+  fogEndsAtTick: number;
   pendingMoves: Map<string, Move | null>;
   fallbackCodes: Map<string, string>;
   tickTimer: NodeJS.Timeout | null;
@@ -114,13 +138,33 @@ function isOutOfBounds(c: Coord, w: number, h: number): boolean {
   return c.x < 0 || c.x >= w || c.y < 0 || c.y >= h;
 }
 
-function spawnFood(game: ActiveGame): void {
+function getOccupiedCells(game: ActiveGame, extras?: Set<string>): Set<string> {
   const occupied = new Set<string>();
   for (const food of game.foods) occupied.add(food);
+  for (const pu of game.powerUps.values()) occupied.add(coordKey(pu.x, pu.y));
+  for (const portal of game.portals.values()) occupied.add(coordKey(portal.x, portal.y));
   for (const snake of game.snakes.values()) {
     if (!snake.alive) continue;
     for (const seg of snake.body) occupied.add(coordKey(seg.x, seg.y));
   }
+  if (extras) for (const key of extras) occupied.add(key);
+  return occupied;
+}
+
+function getEmptyCell(game: ActiveGame, extras?: Set<string>): Coord | null {
+  const occupied = getOccupiedCells(game, extras);
+  let attempts = 0;
+  while (attempts < 500) {
+    const x = Math.floor(Math.random() * game.gridWidth);
+    const y = Math.floor(Math.random() * game.gridHeight);
+    if (!occupied.has(coordKey(x, y))) return { x, y };
+    attempts++;
+  }
+  return null;
+}
+
+function spawnFood(game: ActiveGame): void {
+  const occupied = getOccupiedCells(game);
   let attempts = 0;
   while (attempts < 500) {
     const x = Math.floor(Math.random() * game.gridWidth);
@@ -135,12 +179,7 @@ function spawnFood(game: ActiveGame): void {
 }
 
 function spawnSnake(game: ActiveGame, playerId: string, playerName: string, color: string): SnakeState {
-  const occupied = new Set<string>();
-  for (const food of game.foods) occupied.add(food);
-  for (const snake of game.snakes.values()) {
-    for (const seg of snake.body) occupied.add(coordKey(seg.x, seg.y));
-  }
-
+  const occupied = getOccupiedCells(game);
   const dirs: Direction[] = ["up", "down", "left", "right"];
   const dir = dirs[Math.floor(Math.random() * dirs.length)];
 
@@ -148,25 +187,25 @@ function spawnSnake(game: ActiveGame, playerId: string, playerName: string, colo
   while (attempts < 500) {
     const x = 2 + Math.floor(Math.random() * (game.gridWidth - 4));
     const y = 2 + Math.floor(Math.random() * (game.gridHeight - 4));
-    const head: Coord = { x, y };
     if (!occupied.has(coordKey(x, y))) {
-      const snake: SnakeState = {
+      return {
         id: uuidv4(),
         playerId,
         playerName,
-        body: [head],
+        body: [{ x, y }],
         direction: dir,
         alive: true,
         color,
         kills: 0,
         growBuffer: 2,
+        speedBoostUntil: 0,
+        hasShield: false,
       };
-      return snake;
     }
     attempts++;
   }
 
-  const snake: SnakeState = {
+  return {
     id: uuidv4(),
     playerId,
     playerName,
@@ -176,12 +215,82 @@ function spawnSnake(game: ActiveGame, playerId: string, playerName: string, colo
     color,
     kills: 0,
     growBuffer: 2,
+    speedBoostUntil: 0,
+    hasShield: false,
   };
-  return snake;
+}
+
+function spawnPowerUp(game: ActiveGame): void {
+  if (game.powerUps.size >= 3) return;
+  const type: PowerUpType = Math.random() < 0.5 ? "speed" : "shield";
+  const cell = getEmptyCell(game);
+  if (!cell) return;
+  const id = uuidv4();
+  game.powerUps.set(id, { id, type, x: cell.x, y: cell.y, expiresAtTick: game.currentTick + 90 });
+}
+
+function spawnPortalPair(game: ActiveGame): void {
+  if (game.portals.size >= 4) return;
+
+  const usedLabels = new Set(Array.from(game.portals.values()).map((p) => p.label));
+  const label = usedLabels.has(1) ? 2 : 1;
+
+  const cell1 = getEmptyCell(game);
+  if (!cell1) return;
+
+  let cell2: Coord | null = null;
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const c = getEmptyCell(game, new Set([coordKey(cell1.x, cell1.y)]));
+    if (c && Math.abs(c.x - cell1.x) + Math.abs(c.y - cell1.y) >= 8) {
+      cell2 = c;
+      break;
+    }
+  }
+  if (!cell2) return;
+
+  const id1 = uuidv4();
+  const id2 = uuidv4();
+  const expiresAtTick = game.currentTick + 130;
+
+  game.portals.set(id1, { id: id1, pairId: id2, label, x: cell1.x, y: cell1.y, expiresAtTick });
+  game.portals.set(id2, { id: id2, pairId: id1, label, x: cell2.x, y: cell2.y, expiresAtTick });
+}
+
+function applyPortalTeleport(head: Coord, game: ActiveGame): Coord {
+  for (const portal of game.portals.values()) {
+    if (portal.x === head.x && portal.y === head.y) {
+      const exitPortal = game.portals.get(portal.pairId);
+      if (exitPortal) return { x: exitPortal.x, y: exitPortal.y };
+      break;
+    }
+  }
+  return head;
+}
+
+function collectPowerUp(snake: SnakeState, head: Coord, game: ActiveGame): void {
+  for (const [puId, pu] of game.powerUps.entries()) {
+    if (pu.x === head.x && pu.y === head.y) {
+      game.powerUps.delete(puId);
+      if (pu.type === "speed") {
+        snake.speedBoostUntil = game.currentTick + 20;
+      } else {
+        snake.hasShield = true;
+      }
+      return;
+    }
+  }
+}
+
+function applyShieldBlock(snake: SnakeState): void {
+  snake.hasShield = false;
+  snake.speedBoostUntil = 0;
+  snake.body = snake.body.slice(0, Math.max(1, Math.floor(snake.body.length / 2)));
+  snake.growBuffer = 0;
 }
 
 export function computeViewMap(game: ActiveGame, snake: SnakeState): number[][] {
-  const radius = 3 + Math.floor(snake.body.length / 2);
+  const baseRadius = 3 + Math.floor(snake.body.length / 2);
+  const radius = game.fogActive ? Math.min(baseRadius, 3) : baseRadius;
   const size = 2 * radius + 1;
   const head = snake.body[0];
 
@@ -203,6 +312,22 @@ export function computeViewMap(game: ActiveGame, snake: SnakeState): number[][] 
     const row = f.y - head.y + radius;
     if (col >= 0 && col < size && row >= 0 && row < size) {
       map[row][col] = 6;
+    }
+  }
+
+  for (const pu of game.powerUps.values()) {
+    const col = pu.x - head.x + radius;
+    const row = pu.y - head.y + radius;
+    if (col >= 0 && col < size && row >= 0 && row < size) {
+      map[row][col] = pu.type === "speed" ? 7 : 8;
+    }
+  }
+
+  for (const portal of game.portals.values()) {
+    const col = portal.x - head.x + radius;
+    const row = portal.y - head.y + radius;
+    if (col >= 0 && col < size && row >= 0 && row < size) {
+      map[row][col] = 9;
     }
   }
 
@@ -228,7 +353,6 @@ export function computeViewMap(game: ActiveGame, snake: SnakeState): number[][] 
   }
 
   map[radius][radius] = 2;
-
   return map;
 }
 
@@ -244,8 +368,24 @@ export function buildPlayerTick(game: ActiveGame, snake: SnakeState) {
       length: snake.body.length,
       alive: snake.alive,
       kills: snake.kills,
+      hasShield: snake.hasShield,
+      speedBoostUntil: snake.speedBoostUntil,
     },
     foods: Array.from(game.foods).map(parseCoord),
+    powerUps: Array.from(game.powerUps.values()).map((p) => ({
+      id: p.id,
+      type: p.type,
+      x: p.x,
+      y: p.y,
+    })),
+    portals: Array.from(game.portals.values()).map((p) => ({
+      id: p.id,
+      pairId: p.pairId,
+      label: p.label,
+      x: p.x,
+      y: p.y,
+    })),
+    fogActive: game.fogActive,
     viewMap: computeViewMap(game, snake),
     gridWidth: game.gridWidth,
     gridHeight: game.gridHeight,
@@ -268,8 +408,25 @@ export function buildGameStateResponse(game: ActiveGame) {
       length: s.body.length,
       alive: s.alive,
       color: s.color,
+      kills: s.kills,
+      hasShield: s.hasShield,
+      hasSpeed: s.speedBoostUntil > game.currentTick,
     })),
     foods: Array.from(game.foods).map(parseCoord),
+    powerUps: Array.from(game.powerUps.values()).map((p) => ({
+      id: p.id,
+      type: p.type,
+      x: p.x,
+      y: p.y,
+    })),
+    portals: Array.from(game.portals.values()).map((p) => ({
+      id: p.id,
+      pairId: p.pairId,
+      label: p.label,
+      x: p.x,
+      y: p.y,
+    })),
+    fogActive: game.fogActive,
     gridWidth: game.gridWidth,
     gridHeight: game.gridHeight,
   };
@@ -312,9 +469,7 @@ export function setBroadcastFn(fn: (game: ActiveGame) => void) {
   broadcastGameState = fn;
 }
 
-// Respawn a dead snake in a sandbox game after 1 second
 function scheduleSandboxRespawn(game: ActiveGame, snake: SnakeState): void {
-  // Cancel any existing respawn timer for this player
   const existing = game.respawnTimers.get(snake.playerId);
   if (existing) clearTimeout(existing);
 
@@ -322,12 +477,10 @@ function scheduleSandboxRespawn(game: ActiveGame, snake: SnakeState): void {
     game.respawnTimers.delete(snake.playerId);
     if (game.status !== "running") return;
 
-    // Remove old dead snake entry
     game.snakes.delete(snake.id);
 
-    // Spawn a fresh snake for the same player
     const newSnake = spawnSnake(game, snake.playerId, snake.playerName, snake.color);
-    newSnake.kills = snake.kills; // preserve kill count
+    newSnake.kills = snake.kills;
     game.snakes.set(newSnake.id, newSnake);
 
     logger.info({ gameId: game.id, playerId: snake.playerId }, "Sandbox snake respawned");
@@ -339,7 +492,6 @@ function scheduleSandboxRespawn(game: ActiveGame, snake: SnakeState): void {
 
 async function tick(game: ActiveGame) {
   if (game.status !== "running") return;
-
   game.currentTick++;
 
   if (game.currentTick % 10 === 0) {
@@ -349,6 +501,26 @@ async function tick(game: ActiveGame) {
       .catch(() => {});
   }
 
+  // — Expire timed effects —
+  for (const [id, pu] of game.powerUps.entries()) {
+    if (game.currentTick >= pu.expiresAtTick) game.powerUps.delete(id);
+  }
+  for (const [id, portal] of game.portals.entries()) {
+    if (game.currentTick >= portal.expiresAtTick) game.portals.delete(id);
+  }
+  if (game.fogActive && game.currentTick >= game.fogEndsAtTick) {
+    game.fogActive = false;
+  }
+
+  // — Random event spawning —
+  if (game.powerUps.size < 3 && Math.random() < 0.022) spawnPowerUp(game);
+  if (game.portals.size === 0 && Math.random() < 0.009) spawnPortalPair(game);
+  if (!game.fogActive && Math.random() < 0.004) {
+    game.fogActive = true;
+    game.fogEndsAtTick = game.currentTick + 28;
+  }
+
+  // — Compute new directions from pending moves / fallback —
   const newDirections = new Map<string, Direction>();
   for (const snake of game.snakes.values()) {
     if (!snake.alive) continue;
@@ -365,17 +537,19 @@ async function tick(game: ActiveGame) {
     const newDir = applyMove(snake.direction, move);
     newDirections.set(snake.id, newDir);
   }
-
   game.pendingMoves.clear();
 
+  // — Compute new head positions with portal teleportation —
   const newHeads = new Map<string, Coord>();
   for (const snake of game.snakes.values()) {
     if (!snake.alive) continue;
     const dir = newDirections.get(snake.id) ?? snake.direction;
     snake.direction = dir;
-    newHeads.set(snake.id, moveHead(snake.body[0], dir));
+    const rawHead = moveHead(snake.body[0], dir);
+    newHeads.set(snake.id, applyPortalTeleport(rawHead, game));
   }
 
+  // — Build body map from current positions —
   const bodyMap = new Map<string, { snakeId: string; bodyIndex: number }>();
   for (const snake of game.snakes.values()) {
     if (!snake.alive) continue;
@@ -385,17 +559,24 @@ async function tick(game: ActiveGame) {
     }
   }
 
+  // — Resolve movement & collisions —
   const killedSnakes = new Set<string>();
 
   for (const snake of game.snakes.values()) {
     if (!snake.alive) continue;
     const newHead = newHeads.get(snake.id)!;
 
+    // Out-of-bounds
     if (isOutOfBounds(newHead, game.gridWidth, game.gridHeight)) {
-      killedSnakes.add(snake.id);
+      if (snake.hasShield) {
+        applyShieldBlock(snake);
+      } else {
+        killedSnakes.add(snake.id);
+      }
       continue;
     }
 
+    // Self-loop: cut tail back to collision point
     const selfIndex = snake.body.findIndex(
       (seg) => seg.x === newHead.x && seg.y === newHead.y
     );
@@ -405,40 +586,64 @@ async function tick(game: ActiveGame) {
       continue;
     }
 
+    // Head-on collision with another snake
     let headCollision = false;
     for (const other of game.snakes.values()) {
       if (!other.alive || other.id === snake.id) continue;
       const otherHead = newHeads.get(other.id)!;
       if (otherHead && otherHead.x === newHead.x && otherHead.y === newHead.y) {
-        killedSnakes.add(snake.id);
-        killedSnakes.add(other.id);
+        if (snake.hasShield) {
+          applyShieldBlock(snake);
+        } else {
+          killedSnakes.add(snake.id);
+        }
+        if (!killedSnakes.has(other.id) && !other.hasShield) {
+          killedSnakes.add(other.id);
+        } else if (other.hasShield && !killedSnakes.has(other.id)) {
+          applyShieldBlock(other);
+        }
         headCollision = true;
         break;
       }
     }
     if (headCollision) continue;
 
+    // Body hit: steal segments from victim
     const bodyHit = bodyMap.get(coordKey(newHead.x, newHead.y));
     if (bodyHit && bodyHit.snakeId !== snake.id) {
-      const victimSnake = game.snakes.get(bodyHit.snakeId);
-      if (victimSnake && victimSnake.alive) {
+      const victim = game.snakes.get(bodyHit.snakeId);
+      if (victim && victim.alive) {
         const cutIndex = bodyHit.bodyIndex;
-        const cutSegments = victimSnake.body.slice(cutIndex);
-        victimSnake.body = victimSnake.body.slice(0, cutIndex);
-        victimSnake.growBuffer = Math.max(0, victimSnake.growBuffer - cutSegments.length);
-
+        const cutSegments = victim.body.slice(cutIndex);
+        victim.body = victim.body.slice(0, cutIndex);
+        victim.growBuffer = Math.max(0, victim.growBuffer - cutSegments.length);
         snake.kills++;
         snake.growBuffer += cutSegments.length;
 
-        if (victimSnake.body.length === 0) {
-          killedSnakes.add(victimSnake.id);
+        if (victim.body.length === 0) {
+          if (victim.hasShield) {
+            victim.hasShield = false;
+            victim.speedBoostUntil = 0;
+            const victimHead = newHeads.get(victim.id);
+            const safeHead =
+              victimHead && !isOutOfBounds(victimHead, game.gridWidth, game.gridHeight)
+                ? victimHead
+                : { x: Math.floor(game.gridWidth / 2), y: Math.floor(game.gridHeight / 2) };
+            victim.body = [safeHead];
+            victim.growBuffer = 3;
+            if (snake.kills > 0) snake.kills--;
+          } else {
+            killedSnakes.add(victim.id);
+          }
         }
       }
     }
 
+    // Normal movement
     if (!killedSnakes.has(snake.id)) {
       snake.body = [newHead, ...snake.body];
 
+      // Food
       const foodKey = coordKey(newHead.x, newHead.y);
       if (game.foods.has(foodKey)) {
         game.foods.delete(foodKey);
@@ -446,6 +651,10 @@ async function tick(game: ActiveGame) {
         spawnFood(game);
       }
 
+      // Power-up
+      collectPowerUp(snake, newHead, game);
+
+      // Tail
       if (snake.growBuffer > 0) {
         snake.growBuffer--;
       } else {
@@ -454,19 +663,55 @@ async function tick(game: ActiveGame) {
     }
   }
 
-  // Apply kills
+  // — Apply kills —
   for (const snakeId of killedSnakes) {
     const s = game.snakes.get(snakeId);
     if (!s) continue;
     s.alive = false;
-
-    // In sandbox mode: schedule auto-respawn instead of ending the game
+    s.speedBoostUntil = 0;
+    s.hasShield = false;
     if (game.gameType === "sandbox") {
       scheduleSandboxRespawn(game, s);
     }
   }
 
-  // Arena mode: end game when 0 or 1 snakes remain alive
+  // — Speed-boost bonus step: boosted snakes move one extra cell —
+  for (const snake of game.snakes.values()) {
+    if (!snake.alive || snake.speedBoostUntil <= game.currentTick) continue;
+
+    const rawBonus = moveHead(snake.body[0], snake.direction);
+    const bonusHead = applyPortalTeleport(rawBonus, game);
+
+    if (isOutOfBounds(bonusHead, game.gridWidth, game.gridHeight)) {
+      if (snake.hasShield) {
+        applyShieldBlock(snake);
+      } else {
+        snake.alive = false;
+        snake.speedBoostUntil = 0;
+        if (game.gameType === "sandbox") scheduleSandboxRespawn(game, snake);
+      }
+      continue;
+    }
+
+    snake.body = [bonusHead, ...snake.body];
+
+    const foodKey = coordKey(bonusHead.x, bonusHead.y);
+    if (game.foods.has(foodKey)) {
+      game.foods.delete(foodKey);
+      snake.growBuffer++;
+      spawnFood(game);
+    }
+
+    collectPowerUp(snake, bonusHead, game);
+
+    if (snake.growBuffer > 0) {
+      snake.growBuffer--;
+    } else {
+      snake.body.pop();
+    }
+  }
+
+  // — Arena: end game when only ≤1 snake remains —
   if (game.gameType === "arena") {
     const aliveSnakes = Array.from(game.snakes.values()).filter((s) => s.alive);
     if (game.snakes.size > 1 && aliveSnakes.length <= 1) {
@@ -476,6 +721,35 @@ async function tick(game: ActiveGame) {
   }
 
   if (broadcastGameState) broadcastGameState(game);
+}
+
+function makeEmptyGame(
+  data: {
+    id: string;
+    name: string;
+    status: GameStatus;
+    gameType: GameType;
+    gridWidth: number;
+    gridHeight: number;
+    tickDuration: number;
+    foodCount: number;
+    currentTick: number;
+  }
+): ActiveGame {
+  return {
+    ...data,
+    snakes: new Map(),
+    foods: new Set(),
+    powerUps: new Map(),
+    portals: new Map(),
+    fogActive: false,
+    fogEndsAtTick: 0,
+    pendingMoves: new Map(),
+    fallbackCodes: new Map(),
+    tickTimer: null,
+    wsClients: new Map(),
+    respawnTimers: new Map(),
+  };
 }
 
 export async function createGame(data: {
@@ -500,7 +774,7 @@ export async function createGame(data: {
     currentTick: 0,
   });
 
-  const game: ActiveGame = {
+  const game = makeEmptyGame({
     id: data.id,
     name: data.name,
     status: "lobby",
@@ -510,14 +784,7 @@ export async function createGame(data: {
     tickDuration: data.tickDuration,
     foodCount: data.foodCount,
     currentTick: 0,
-    snakes: new Map(),
-    foods: new Set(),
-    pendingMoves: new Map(),
-    fallbackCodes: new Map(),
-    tickTimer: null,
-    wsClients: new Map(),
-    respawnTimers: new Map(),
-  };
+  });
 
   activeGames.set(game.id, game);
 }
@@ -568,7 +835,6 @@ export async function endGame(game: ActiveGame): Promise<void> {
     game.tickTimer = null;
   }
 
-  // Clear any pending respawn timers
   for (const timer of game.respawnTimers.values()) clearTimeout(timer);
   game.respawnTimers.clear();
 
@@ -604,31 +870,23 @@ export async function loadGamesFromDb(): Promise<void> {
     const gameType: GameType = (g.gameType as GameType) ?? "arena";
 
     if (g.status === "finished") {
-      const game: ActiveGame = {
+      const game = makeEmptyGame({
         id: g.id,
         name: g.name,
-        status: "finished" as GameStatus,
+        status: "finished",
         gameType,
         gridWidth: g.gridWidth,
         gridHeight: g.gridHeight,
         tickDuration: g.tickDuration,
         foodCount: g.foodCount,
         currentTick: g.currentTick,
-        snakes: new Map(),
-        foods: new Set(),
-        pendingMoves: new Map(),
-        fallbackCodes: new Map(),
-        tickTimer: null,
-        wsClients: new Map(),
-        respawnTimers: new Map(),
-      };
+      });
       activeGames.set(g.id, game);
     } else if (g.status === "lobby" || g.status === "running") {
-      // Running games that were interrupted come back as lobby (arena) or running (sandbox)
       const resumeAsSandboxRunning = gameType === "sandbox" && g.status === "running";
       const status: GameStatus = resumeAsSandboxRunning ? "lobby" : (g.status as GameStatus);
 
-      const game: ActiveGame = {
+      const game = makeEmptyGame({
         id: g.id,
         name: g.name,
         status,
@@ -638,18 +896,10 @@ export async function loadGamesFromDb(): Promise<void> {
         tickDuration: g.tickDuration,
         foodCount: g.foodCount,
         currentTick: 0,
-        snakes: new Map(),
-        foods: new Set(),
-        pendingMoves: new Map(),
-        fallbackCodes: new Map(),
-        tickTimer: null,
-        wsClients: new Map(),
-        respawnTimers: new Map(),
-      };
+      });
 
       const gamePlayers = players.filter((p) => p.gameId === g.id);
-      for (let i = 0; i < gamePlayers.length; i++) {
-        const p = gamePlayers[i];
+      for (const p of gamePlayers) {
         const snake = spawnSnake(game, p.id, p.name, p.color);
         game.snakes.set(snake.id, snake);
         if (p.fallbackCode) {
@@ -659,7 +909,6 @@ export async function loadGamesFromDb(): Promise<void> {
 
       activeGames.set(g.id, game);
 
-      // Auto-start sandbox games
       if (gameType === "sandbox") {
         startGame(g.id).catch(() => {});
       }

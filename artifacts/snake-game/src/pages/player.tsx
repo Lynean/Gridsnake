@@ -14,9 +14,15 @@ snake = state["snake"]
 foods = state["foods"]
 view  = state["viewMap"]   # 2D grid, snake is always at center
 
-# viewMap key:
-#  0 = empty    1 = wall     2 = my head (center)
-#  3 = my body  4 = enemy head  5 = enemy body  6 = food
+# viewMap values:
+#  0 = empty       1 = wall         2 = my head (center)
+#  3 = my body     4 = enemy head   5 = enemy body   6 = food
+#  7 = speed boost 8 = shield       9 = portal
+
+# Active effects on your snake:
+#  snake["hasShield"]       → True while shield is active
+#  snake["speedBoostUntil"] → tick when speed expires (0 = none)
+#  state["fogActive"]       → True when fog limits your view radius
 
 # Simple example: just keep going straight
 print("keep")  # must print exactly: left | right | keep`;
@@ -121,10 +127,15 @@ export default function Player() {
     "direction": "up",
     "length": 5,
     "alive": true,
-    "kills": 0
+    "kills": 0,
+    "hasShield": false,
+    "speedBoostUntil": 0
   },
   "foods": [{ "x": 18, "y": 12 }, { "x": 33, "y": 7 }, ...],
+  "powerUps": [{ "id": "...", "type": "speed", "x": 10, "y": 8 }],
+  "portals": [{ "id": "...", "pairId": "...", "label": 1, "x": 5, "y": 22 }],
   "viewMap": [[0,0,1,...], [0,6,0,...], ...],
+  "fogActive": false,
   "gridWidth": 40,
   "gridHeight": 40
 }`;
@@ -164,6 +175,9 @@ asyncio.run(bot())`;
     { code: "4", label: "Enemy head" },
     { code: "5", label: "Enemy body" },
     { code: "6", label: "Food" },
+    { code: "7", label: "Speed boost power-up (×2 speed for 20 ticks)" },
+    { code: "8", label: "Shield power-up (absorbs one fatal hit)" },
+    { code: "9", label: "Portal (teleports to its paired portal)" },
   ];
 
   const viewMapExample = `0 0 0 0 0 0 0
@@ -340,6 +354,9 @@ asyncio.run(bot())`;
                       code === "5" ? "text-destructive/60" :
                       code === "6" ? "text-accent" :
                       code === "1" ? "text-muted-foreground/50" :
+                      code === "7" ? "text-yellow-400" :
+                      code === "8" ? "text-cyan-400" :
+                      code === "9" ? "text-purple-400" :
                       "text-muted-foreground"
                     }`}>{code}</span>
                     <span className="text-muted-foreground">{label}</span>

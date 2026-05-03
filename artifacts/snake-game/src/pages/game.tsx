@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Loader2, Play, Users, Skull, Trophy, AlertTriangle } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { drawGame, type GameStateForCanvas } from "@/lib/draw-game";
 
 export default function Game() {
   const [, params] = useRoute("/game/:gameId");
@@ -55,137 +56,26 @@ export default function Game() {
   // Canvas rendering effect
   useEffect(() => {
     if (!canvasRef.current || !game) return;
-    
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
 
-    // Handle high DPI displays
-    const dpr = window.devicePixelRatio || 1;
-    // Set actual size in memory (scaled to account for extra pixel density)
-    const rect = canvas.parentElement?.getBoundingClientRect();
-    if (!rect) return;
-    
-    // Maintain square aspect ratio based on grid
-    const size = Math.min(rect.width, rect.height || rect.width);
-    
-    canvas.width = size * dpr;
-    canvas.height = size * dpr;
-    
-    // Normalize coordinate system to use css pixels
-    ctx.scale(dpr, dpr);
-    
-    const width = size;
-    const height = size;
-    
-    const cellW = width / game.gridWidth;
-    const cellH = height / game.gridHeight;
+    const overlayText =
+      game.status !== "running"
+        ? game.status === "lobby"
+          ? "AWAITING INITIALIZATION"
+          : "SIMULATION TERMINATED"
+        : undefined;
 
-    // Draw background
-    ctx.fillStyle = "#0a0a0a"; // background color
-    ctx.fillRect(0, 0, width, height);
+    const gs: GameStateForCanvas = gameState
+      ? (gameState as unknown as GameStateForCanvas)
+      : {
+          tick: 0,
+          status: game.status,
+          snakes: [],
+          foods: [],
+          gridWidth: game.gridWidth,
+          gridHeight: game.gridHeight,
+        };
 
-    // Draw grid
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = 0; x <= game.gridWidth; x++) {
-      ctx.moveTo(x * cellW, 0);
-      ctx.lineTo(x * cellW, height);
-    }
-    for (let y = 0; y <= game.gridHeight; y++) {
-      ctx.moveTo(0, y * cellH);
-      ctx.lineTo(width, y * cellH);
-    }
-    ctx.stroke();
-
-    // If we have game state, draw it
-    if (gameState) {
-      // Draw foods
-      gameState.foods.forEach(food => {
-        ctx.fillStyle = "#ffffff";
-        ctx.shadowColor = "#ffffff";
-        ctx.shadowBlur = 5;
-        ctx.beginPath();
-        ctx.arc(
-          food.x * cellW + cellW/2, 
-          food.y * cellH + cellH/2, 
-          Math.min(cellW, cellH) * 0.4, 
-          0, 
-          Math.PI * 2
-        );
-        ctx.fill();
-        ctx.shadowBlur = 0; // reset
-      });
-
-      // Draw snakes
-      gameState.snakes.forEach(snake => {
-        if (!snake.alive) return;
-        
-        ctx.fillStyle = snake.color;
-        
-        // Draw body
-        snake.body.forEach((segment, i) => {
-          const isHead = i === 0;
-          
-          if (isHead) {
-            ctx.fillStyle = snake.color;
-            // make head brighter
-            ctx.shadowColor = snake.color;
-            ctx.shadowBlur = 10;
-          } else {
-            ctx.fillStyle = `${snake.color}CC`; // slight transparency
-            ctx.shadowBlur = 0;
-          }
-          
-          ctx.fillRect(
-            segment.x * cellW + 1, 
-            segment.y * cellH + 1, 
-            cellW - 2, 
-            cellH - 2
-          );
-          
-          if (isHead) {
-            ctx.shadowBlur = 0; // reset
-            
-            // Draw eyes based on direction
-            ctx.fillStyle = "#000000";
-            const eyeSize = Math.max(2, Math.min(cellW, cellH) * 0.15);
-            
-            // Simple eye positioning
-            ctx.beginPath();
-            if (snake.direction === 'up' || snake.direction === 'down') {
-              ctx.arc(segment.x * cellW + cellW * 0.3, segment.y * cellH + cellH/2, eyeSize, 0, Math.PI * 2);
-              ctx.arc(segment.x * cellW + cellW * 0.7, segment.y * cellH + cellH/2, eyeSize, 0, Math.PI * 2);
-            } else {
-              ctx.arc(segment.x * cellW + cellW/2, segment.y * cellH + cellH * 0.3, eyeSize, 0, Math.PI * 2);
-              ctx.arc(segment.x * cellW + cellW/2, segment.y * cellH + cellH * 0.7, eyeSize, 0, Math.PI * 2);
-            }
-            ctx.fill();
-          }
-        });
-      });
-    }
-
-    // Overlays for Lobby / Finished
-    if (game.status !== 'running') {
-      ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
-      ctx.fillRect(0, 0, width, height);
-      
-      ctx.fillStyle = "#00ffff"; // primary
-      ctx.font = "bold 36px 'Space Mono', monospace";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.shadowColor = "#00ffff";
-      ctx.shadowBlur = 10;
-      ctx.fillText(
-        game.status === 'lobby' ? "AWAITING INITIALIZATION" : "SIMULATION TERMINATED", 
-        width/2, 
-        height/2
-      );
-      ctx.shadowBlur = 0;
-    }
-
+    drawGame(canvasRef.current, gs, { overlayText });
   }, [game, gameState]);
 
   if (isLoadingGame || !game) {

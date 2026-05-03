@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
+import { drawGame } from "@/lib/draw-game";
 
 const STORAGE_GAME_KEY = "sandbox_gameId";
 
@@ -46,6 +47,8 @@ interface SnakeData {
   length: number;
   alive: boolean;
   color: string;
+  hasShield?: boolean;
+  hasSpeed?: boolean;
 }
 
 interface GameState {
@@ -54,83 +57,11 @@ interface GameState {
   status: string;
   snakes: SnakeData[];
   foods: { x: number; y: number }[];
+  powerUps?: { id: string; type: "speed" | "shield"; x: number; y: number }[];
+  portals?: { id: string; pairId?: string; label: number; x: number; y: number }[];
+  fogActive?: boolean;
   gridWidth: number;
   gridHeight: number;
-}
-
-function drawGame(canvas: HTMLCanvasElement, gameState: GameState) {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.parentElement?.getBoundingClientRect();
-  if (!rect) return;
-  const size = Math.min(rect.width, rect.height || rect.width);
-  canvas.width = size * dpr;
-  canvas.height = size * dpr;
-  ctx.scale(dpr, dpr);
-
-  const w = size;
-  const h = size;
-  const cellW = w / gameState.gridWidth;
-  const cellH = h / gameState.gridHeight;
-
-  ctx.fillStyle = "#0a0a0a";
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.strokeStyle = "rgba(255,255,255,0.04)";
-  ctx.lineWidth = 0.5;
-  ctx.beginPath();
-  for (let x = 0; x <= gameState.gridWidth; x++) {
-    ctx.moveTo(x * cellW, 0);
-    ctx.lineTo(x * cellW, h);
-  }
-  for (let y = 0; y <= gameState.gridHeight; y++) {
-    ctx.moveTo(0, y * cellH);
-    ctx.lineTo(w, y * cellH);
-  }
-  ctx.stroke();
-
-  gameState.foods.forEach((food) => {
-    ctx.fillStyle = "#ffffff";
-    ctx.shadowColor = "#ffffff";
-    ctx.shadowBlur = 6;
-    ctx.beginPath();
-    ctx.arc(
-      food.x * cellW + cellW / 2,
-      food.y * cellH + cellH / 2,
-      Math.min(cellW, cellH) * 0.35,
-      0,
-      Math.PI * 2
-    );
-    ctx.fill();
-    ctx.shadowBlur = 0;
-  });
-
-  gameState.snakes.forEach((snake) => {
-    if (!snake.alive) return;
-    snake.body.forEach((seg, i) => {
-      const isHead = i === 0;
-      ctx.fillStyle = isHead ? snake.color : `${snake.color}CC`;
-      ctx.shadowColor = isHead ? snake.color : "transparent";
-      ctx.shadowBlur = isHead ? 12 : 0;
-      ctx.fillRect(seg.x * cellW + 1, seg.y * cellH + 1, cellW - 2, cellH - 2);
-      if (isHead) {
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = "#000";
-        const eyeR = Math.max(1.5, Math.min(cellW, cellH) * 0.14);
-        ctx.beginPath();
-        if (snake.direction === "up" || snake.direction === "down") {
-          ctx.arc(seg.x * cellW + cellW * 0.3, seg.y * cellH + cellH / 2, eyeR, 0, Math.PI * 2);
-          ctx.arc(seg.x * cellW + cellW * 0.7, seg.y * cellH + cellH / 2, eyeR, 0, Math.PI * 2);
-        } else {
-          ctx.arc(seg.x * cellW + cellW / 2, seg.y * cellH + cellH * 0.3, eyeR, 0, Math.PI * 2);
-          ctx.arc(seg.x * cellW + cellW / 2, seg.y * cellH + cellH * 0.7, eyeR, 0, Math.PI * 2);
-        }
-        ctx.fill();
-      }
-    });
-  });
 }
 
 function CopyButton({ value }: { value: string }) {
