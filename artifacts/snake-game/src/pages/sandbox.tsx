@@ -241,7 +241,10 @@ function SandboxArena({
   const connect = useCallback(() => {
     if (wsRef.current) wsRef.current.close();
 
-    const url = session.spectateWsUrl.replace(/^http/, "ws").replace(/^https/, "wss");
+    // Build WS URL from the browser's own location so it routes through
+    // Replit's proxy correctly — the server-returned URL may be localhost
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const url = `${proto}//${window.location.host}/api/spectate/${session.gameId}`;
     const ws = new WebSocket(url);
     wsRef.current = ws;
 
