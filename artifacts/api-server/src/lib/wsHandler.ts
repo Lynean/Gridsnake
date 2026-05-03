@@ -40,10 +40,32 @@ export function setupWebSocketServer(server: Server): WebSocketServer {
     clearInterval(heartbeat);
   });
 
-  // Handle HTTP upgrade to WebSocket
+  // Handle HTTP upgrade to WebSocket — player (/api/ws) and spectator (/api/spectate/:gameId)
   server.on("upgrade", async (request: IncomingMessage, socket, head) => {
     const url = new URL(request.url ?? "", `http://${request.headers.host}`);
 
+    // --- Spectator path ---
+    if (url.pathname.startsWith("/api/spectate/")) {
+      const gameId = url.pathname.split("/api/spectate/")[1];
+      if (!gameId || !activeGames.has(gameId)) {
+        socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        const game = activeGames.get(gameId)!;
+        registerSpectator(gameId, ws);
+        sendJson(ws, {
+          type: "connected",
+          gameId,
+          role: "spectator",
+          gameState: buildGameStateResponse(game),
+        });
+      });
+      return;
+    }
+
+    // --- Player path ---
     if (!url.pathname.startsWith("/api/ws")) {
       socket.destroy();
       return;
@@ -224,27 +246,3 @@ function broadcastToSpectators(game: ActiveGame, msg: unknown): void {
   }
 }
 
-// Upgrade endpoint for spectators (no token required)
-export function setupSpectatorUpgrade(server: Server, wss: WebSocketServer): void {
-  server.on("upgrade", (request: IncomingMessage, socket, head) => {
-    const url = new URL(request.url ?? "", `http://${request.headers.host}`);
-    if (url.pathname.startsWith("/api/spectate/")) {
-      const gameId = url.pathname.split("/api/spectate/")[1];
-      if (!gameId || !activeGames.has(gameId)) {
-        socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
-        socket.destroy();
-        return;
-      }
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        const game = activeGames.get(gameId)!;
-        registerSpectator(gameId, ws);
-        sendJson(ws, {
-          type: "connected",
-          gameId,
-          role: "spectator",
-          gameState: buildGameStateResponse(game),
-        });
-      });
-    }
-  });
-}
