@@ -15,6 +15,7 @@ import {
   startGame,
   buildGameStateResponse,
   buildRankings,
+  type ActiveGame,
 } from "../lib/gameEngine";
 
 const router = Router();
@@ -198,6 +199,42 @@ router.get("/games/:gameId/rankings", async (req, res) => {
   }
 
   res.json(buildRankings(game));
+});
+
+// Global leaderboard across all active games
+router.get("/leaderboard", async (req, res) => {
+  try {
+    const allGames = Array.from(activeGames.values());
+
+    const format = (g: ActiveGame) => ({
+      gameId: g.id,
+      gameName: g.name,
+      status: g.status,
+      tick: g.currentTick,
+      snakeCount: g.snakes.size,
+      entries: buildRankings(g),
+    });
+
+    const arena = allGames
+      .filter((g) => g.gameType === "arena")
+      .sort((a, b) => {
+        if (a.status === "running" && b.status !== "running") return -1;
+        if (b.status === "running" && a.status !== "running") return 1;
+        return b.currentTick - a.currentTick;
+      })
+      .map(format);
+
+    const sandbox = allGames
+      .filter((g) => g.gameType === "sandbox" && g.snakes.size > 0)
+      .sort((a, b) => b.currentTick - a.currentTick)
+      .slice(0, 20)
+      .map(format);
+
+    res.json({ arena, sandbox });
+  } catch (err) {
+    req.log.error({ err }, "Failed to get leaderboard");
+    res.status(500).json({ error: "Failed to get leaderboard" });
+  }
 });
 
 export default router;

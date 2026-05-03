@@ -1,5 +1,5 @@
 import { Link, useLocation } from "wouter";
-import { Terminal, Swords, FlaskConical } from "lucide-react";
+import { Terminal, Swords, FlaskConical, Trophy, BookOpen } from "lucide-react";
 
 export function NavBar() {
   const [location] = useLocation();
@@ -7,6 +7,8 @@ export function NavBar() {
   const navItems = [
     { href: "/", label: "Online Arena", icon: Swords },
     { href: "/sandbox", label: "My Sandbox", icon: FlaskConical },
+    { href: "/leaderboard", label: "Leaderboard", icon: Trophy },
+    { href: "/guide", label: "Guide", icon: BookOpen },
   ];
 
   return (

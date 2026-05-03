@@ -8,6 +8,8 @@ import Home from "@/pages/home";
 import Game from "@/pages/game";
 import Player from "@/pages/player";
 import Sandbox from "@/pages/sandbox";
+import Leaderboard from "@/pages/leaderboard";
+import Guide from "@/pages/guide";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -25,6 +27,8 @@ function Router() {
       <Route path="/game/:gameId" component={Game} />
       <Route path="/player/:playerId" component={Player} />
       <Route path="/sandbox" component={Sandbox} />
+      <Route path="/leaderboard" component={Leaderboard} />
+      <Route path="/guide" component={Guide} />
       <Route component={NotFound} />
     </Switch>
   );
