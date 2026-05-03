@@ -3,13 +3,17 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Snake Game API specification
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: games
+    description: Game management
+  - name: players
+    description: Player management
 paths:
   /healthz:
     get:
@@ -24,6 +28,216 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /games:
+    get:
+      operationId: listGames
+      tags: [games]
+      summary: List all games
+      responses:
+        "200":
+          description: List of games
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/GameSummary"
+    post:
+      operationId: createGame
+      tags: [games]
+      summary: Create a new game
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateGameBody"
+      responses:
+        "201":
+          description: Game created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Game"
+
+  /games/{gameId}:
+    get:
+      operationId: getGame
+      tags: [games]
+      summary: Get game info
+      parameters:
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Game info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Game"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /games/{gameId}/start:
+    post:
+      operationId: startGame
+      tags: [games]
+      summary: Start a game
+      parameters:
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Game started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Game"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /games/{gameId}/state:
+    get:
+      operationId: getGameState
+      tags: [games]
+      summary: Get current game state including snakes, foods, rankings
+      parameters:
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current game state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GameState"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /games/{gameId}/rankings:
+    get:
+      operationId: getGameRankings
+      tags: [games]
+      summary: Get live rankings sorted by snake length
+      parameters:
+        - name: gameId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Rankings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RankingEntry"
+
+  /players/join:
+    post:
+      operationId: joinGame
+      tags: [players]
+      summary: Join a game as a player
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinGameBody"
+      responses:
+        "200":
+          description: Player joined successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinGameResponse"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /players/{playerId}:
+    get:
+      operationId: getPlayer
+      tags: [players]
+      summary: Get player info
+      parameters:
+        - name: playerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Player info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Player"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /players/{playerId}/fallback:
+    put:
+      operationId: setFallbackCode
+      tags: [players]
+      summary: Set fallback Python code for when player program does not respond in time
+      parameters:
+        - name: playerId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetFallbackCodeBody"
+      responses:
+        "200":
+          description: Fallback code updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Player"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +248,218 @@ components:
       required:
         - status
 
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+
+    GameStatus:
+      type: string
+      enum: [lobby, running, finished]
+
+    Direction:
+      type: string
+      enum: [up, down, left, right]
+
+    Coord:
+      type: object
+      properties:
+        x:
+          type: integer
+        y:
+          type: integer
+      required: [x, y]
+
+    Snake:
+      type: object
+      properties:
+        id:
+          type: string
+        playerId:
+          type: string
+        playerName:
+          type: string
+        head:
+          $ref: "#/components/schemas/Coord"
+        body:
+          type: array
+          items:
+            $ref: "#/components/schemas/Coord"
+          description: All body segments including head, from head to tail
+        direction:
+          $ref: "#/components/schemas/Direction"
+        length:
+          type: integer
+        alive:
+          type: boolean
+        color:
+          type: string
+          description: Hex color for rendering
+      required: [id, playerId, playerName, head, body, direction, length, alive, color]
+
+    Food:
+      type: object
+      properties:
+        x:
+          type: integer
+        y:
+          type: integer
+      required: [x, y]
+
+    GameSummary:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          $ref: "#/components/schemas/GameStatus"
+        playerCount:
+          type: integer
+        gridWidth:
+          type: integer
+        gridHeight:
+          type: integer
+        tickDuration:
+          type: integer
+          description: Milliseconds per tick
+      required: [id, name, status, playerCount, gridWidth, gridHeight, tickDuration]
+
+    Game:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          $ref: "#/components/schemas/GameStatus"
+        gridWidth:
+          type: integer
+        gridHeight:
+          type: integer
+        tickDuration:
+          type: integer
+          description: Milliseconds per tick
+        currentTick:
+          type: integer
+        foodCount:
+          type: integer
+        playerCount:
+          type: integer
+      required: [id, name, status, gridWidth, gridHeight, tickDuration, currentTick, foodCount, playerCount]
+
+    GameState:
+      type: object
+      properties:
+        gameId:
+          type: string
+        tick:
+          type: integer
+        status:
+          $ref: "#/components/schemas/GameStatus"
+        snakes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Snake"
+        foods:
+          type: array
+          items:
+            $ref: "#/components/schemas/Food"
+        gridWidth:
+          type: integer
+        gridHeight:
+          type: integer
+      required: [gameId, tick, status, snakes, foods, gridWidth, gridHeight]
+
+    RankingEntry:
+      type: object
+      properties:
+        rank:
+          type: integer
+        playerId:
+          type: string
+        playerName:
+          type: string
+        snakeLength:
+          type: integer
+        alive:
+          type: boolean
+        kills:
+          type: integer
+          description: Number of body-cut events on other snakes
+      required: [rank, playerId, playerName, snakeLength, alive, kills]
+
+    CreateGameBody:
+      type: object
+      properties:
+        name:
+          type: string
+        gridWidth:
+          type: integer
+          default: 40
+        gridHeight:
+          type: integer
+          default: 40
+        tickDuration:
+          type: integer
+          default: 300
+          description: Milliseconds per tick
+        foodCount:
+          type: integer
+          default: 10
+      required: [name]
+
+    JoinGameBody:
+      type: object
+      properties:
+        gameId:
+          type: string
+        playerName:
+          type: string
+      required: [gameId, playerName]
+
+    JoinGameResponse:
+      type: object
+      properties:
+        player:
+          $ref: "#/components/schemas/Player"
+        token:
+          type: string
+          description: Token to use for WebSocket connection
+        wsUrl:
+          type: string
+          description: WebSocket URL to connect to
+      required: [player, token, wsUrl]
+
+    Player:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        gameId:
+          type: string
+        snakeId:
+          type: string
+        connected:
+          type: boolean
+        hasFallback:
+          type: boolean
+      required: [id, name, gameId, snakeId, connected, hasFallback]
+
+    SetFallbackCodeBody:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Python code (standard library only) that outputs left/right/keep to stdout given game state on stdin as JSON
+        token:
+          type: string
+          description: Player token for authentication
+      required: [code, token]
